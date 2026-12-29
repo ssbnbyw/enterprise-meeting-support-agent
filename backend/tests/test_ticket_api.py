@@ -1,0 +1,114 @@
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+import app.models  # noqa: F401 - import models so SQLAlchemy registers all tables.
+from app.api.schemas.tickets import TicketDetailsUpdate, TicketStatusUpdate
+from app.api.tickets import read_ticket, read_tickets, update_details, update_status
+from app.db.base import Base
+from app.db.session import make_engine
+from app.models import Ticket
+from app.services.demo_seed import seed_demo_data
+
+
+def make_test_session() -> Session:
+    engine = make_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    return Session(engine)
+
+
+def test_ticket_list_is_tenant_scoped_and_can_filter_status() -> None:
+    with make_test_session() as session:
+        seed_demo_data(session)
+
+        tickets = read_tickets(session, tenant_id="tenant-northstar", status=None, limit=100)
+        other_tenant = read_tickets(session, tenant_id="tenant-lakeside", status=None, limit=100)
+        assert len(tickets) == 6
+        assert other_tenant == []
+
+        in_progress = update_status(
+            "ticket-request-access",
+            tenant_id="tenant-northstar",
+            update=TicketStatusUpdate(status="in_progress"),
+            session=session,
+        )
+        assert in_progress.status == "in_progress"
+        filtered = read_tickets(
+            session, tenant_id="tenant-northstar", status="in_progress", limit=100
+        )
+        assert [ticket.id for ticket in filtered] == ["ticket-request-access"]
+
+
+def test_ticket_details_can_be_completed_with_tenant_owned_references() -> None:
+    with make_test_session() as session:
+        seed_demo_data(session)
+
+        ticket = update_details(
+            "ticket-needs-info",
+            tenant_id="tenant-northstar",
+            update=TicketDetailsUpdate(
+                applicant_member_id="member-applicant",
+                meeting_id="meeting-quarterly-review",
+                recording_asset_id="asset-requestable-recording",
+            ),
+            session=session,
+        )
+
+        assert ticket.applicant_member_id == "member-applicant"
+        assert ticket.meeting_id == "meeting-quarterly-review"
+        assert ticket.recording_asset_id == "asset-requestable-recording"
+
+
+def test_ticket_lookup_hides_records_from_other_tenant() -> None:
+    with make_test_session() as session:
+        seed_demo_data(session)
+
+        with pytest.raises(HTTPException) as error:
+            read_ticket(
+                "ticket-request-access", tenant_id="tenant-lakeside", session=session
+            )
+        assert error.value.status_code == 404
+
+
+def test_ticket_rejects_cross_tenant_meeting_reference() -> None:
+    with make_test_session() as session:
+        seed_demo_data(session)
+
+        with pytest.raises(HTTPException) as error:
+            update_details(
+                "ticket-needs-info",
+                tenant_id="tenant-northstar",
+                update=TicketDetailsUpdate(meeting_id="missing-meeting"),
+                session=session,
+            )
+        assert error.value.status_code == 422
+
+
+def test_resolved_ticket_is_terminal() -> None:
+    with make_test_session() as session:
+        seed_demo_data(session)
+        ticket = session.scalar(select(Ticket).where(Ticket.id == "ticket-request-access"))
+        assert ticket is not None
+        ticket.status = "resolved"
+        session.flush()
+
+        with pytest.raises(HTTPException) as error:
+            update_status(
+                ticket.id,
+                tenant_id=ticket.tenant_id,
+                update=TicketStatusUpdate(status="in_progress"),
+                session=session,
+            )
+        assert error.value.status_code == 409
+
+
+def test_ticket_routes_are_registered_in_api_schema() -> None:
+    from app.main import create_app
+
+    schema = create_app("sqlite+pysqlite:///:memory:").openapi()
+
+    assert "/tickets" in schema["paths"]
+    assert "/tickets/{ticket_id}" in schema["paths"]
+    assert "/tickets/{ticket_id}/details" in schema["paths"]
+    assert "/tickets/{ticket_id}/status" in schema["paths"]

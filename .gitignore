@@ -1,0 +1,15 @@
+.venv/
+.uv-cache/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.env
+node_modules/
+dist/
+coverage/
+*.py[cod]
+backend/dev.db
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+

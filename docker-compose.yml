@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: meeting_agent
+      POSTGRES_USER: meeting_agent
+      POSTGRES_PASSWORD: meeting_agent
+    ports:
+      - "5432:5432"
+    volumes:
+      - meeting_agent_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U meeting_agent -d meeting_agent"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  meeting_agent_pgdata:
