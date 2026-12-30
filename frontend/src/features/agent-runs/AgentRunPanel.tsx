@@ -229,7 +229,7 @@ export function AgentRunPanel({ tenantId, ticket, onTicketUpdated }: AgentRunPan
       {interrupt?.kind === "recording_access_approval" && (
         <div className="interrupt-card">
           <h3>访问申请等待审批</h3>
-          <p>仅展示后端策略认可的审批成员。演示环境用成员 ID 模拟登录身份。</p>
+          <p>仅展示后端策略认可的审批成员。登录态下审批人取自当前账号绑定的成员，演示可用 creator@northstar.example（member-creator）审批。</p>
           <label className="form-field">
             <span>审批人</span>
             <select value={actorId} onChange={(event) => setActorId(event.target.value)}>

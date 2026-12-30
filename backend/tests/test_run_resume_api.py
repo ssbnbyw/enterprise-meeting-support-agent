@@ -212,3 +212,60 @@ def test_approval_resume_executes_idempotent_access_change_and_audits(tmp_path: 
     engine.dispose()
 
 
+
+
+def test_authenticated_support_without_member_can_submit_information(tmp_path: Path) -> None:
+    from app.services.auth import ROLE_SUPPORT
+    from app.services.identity import Identity, acting_as
+
+    engine = make_engine(f"sqlite+pysqlite:///{tmp_path / 'resume-info-auth.sqlite'}")
+    Base.metadata.create_all(engine)
+    session_factory = make_session_factory(engine)
+    with session_factory() as session:
+        seed_demo_data(session)
+        run = AgentRun(ticket_id="ticket-needs-info", thread_id="resume-info-auth-thread")
+        session.add(run)
+        session.commit()
+        run_id = run.id
+
+    with SqliteSaver.from_conn_string(str(tmp_path / "resume-info-auth-checkpoints.sqlite")) as checkpointer:
+        graph = compile_runtime_graph(session_factory, MockModelProvider(), checkpointer)
+        list(
+            run_event_stream(
+                graph,
+                {
+                    "ticket_id": "ticket-needs-info",
+                    "tenant_id": "tenant-northstar",
+                    "description": "会议内容打不开。",
+                },
+                "resume-info-auth-thread",
+            )
+        )
+        request = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(workflow_graph=graph, session_factory=session_factory)
+            )
+        )
+        support_identity = Identity(
+            user_id="user-support",
+            tenant_id="tenant-northstar",
+            role=ROLE_SUPPORT,
+            member_id=None,
+            display_name="Li Wei",
+            authenticated=True,
+        )
+        with acting_as(support_identity), Session(engine) as session:
+            response = resume_diagnosis(
+                run_id,
+                RunResumeInput(
+                    action="information",
+                    answers={"applicant_member_id": "member-applicant", "meeting_no": "846-210-375"},
+                ),
+                request,
+                tenant_id="tenant-northstar",
+                actor_member_id=None,
+                session=session,
+            )
+            assert response.media_type == "text/event-stream"
+            assert session.get(AgentRun, run_id).status == "running"
+    engine.dispose()

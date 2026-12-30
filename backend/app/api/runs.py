@@ -178,9 +178,12 @@ def resume_diagnosis(
 ) -> StreamingResponse:
     require_support_or_admin()
     identity = get_current_identity()
-    if identity.authenticated:
+    if identity.authenticated and body.action == "approval":
         if not identity.member_id:
-            raise HTTPException(status_code=403, detail="当前账号未绑定企业成员，无法作为审批人")
+            raise HTTPException(
+                status_code=403,
+                detail="当前账号未绑定企业成员，无法作为审批人；请改用已绑定审批成员的账号登录（演示可用 creator@northstar.example）",
+            )
         actor_member_id = identity.member_id
     agent_run = session.scalar(
         select(AgentRun)

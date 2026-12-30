@@ -346,7 +346,19 @@ async function consumeRunEvents(
   onEvent: (event: RunEvent) => void,
 ): Promise<void> {
   if (!response.ok || !response.body) {
-    throw new ApiError(`诊断请求失败（${response.status}）`, response.status);
+    let detail = "";
+    let traceId = response.headers.get("X-Request-Id") ?? "";
+    try {
+      const payload = (await response.json()) as { detail?: unknown; trace_id?: unknown };
+      if (typeof payload.detail === "string") detail = payload.detail;
+      if (typeof payload.trace_id === "string" && payload.trace_id) traceId = payload.trace_id;
+    } catch {
+      // Non-JSON error response.
+    }
+    throw new ApiError(
+      `诊断请求失败（${response.status}）${detail ? `：${detail}` : ""}${traceId ? `，trace: ${traceId}` : ""}`,
+      response.status,
+    );
   }
 
   const reader = response.body.getReader();
