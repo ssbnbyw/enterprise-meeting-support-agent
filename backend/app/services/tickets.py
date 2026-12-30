@@ -1,7 +1,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Meeting, Member, RecordingAsset, Ticket
+from app.models import AuditEvent, Meeting, Member, RecordingAsset, Ticket
 
 
 class TicketNotFound(Exception):
@@ -27,11 +27,16 @@ ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
 
 
 def list_tickets(
-    session: Session, *, tenant_id: str, status: str | None, limit: int
+    session: Session, *, tenant_id: str, status: str | None, limit: int,
+    category: str | None = None, priority: str | None = None,
 ) -> list[Ticket]:
     statement = select(Ticket).where(Ticket.tenant_id == tenant_id)
     if status is not None:
         statement = statement.where(Ticket.status == status)
+    if category is not None:
+        statement = statement.where(Ticket.category == category)
+    if priority is not None:
+        statement = statement.where(Ticket.priority == priority)
     return list(session.scalars(statement.order_by(Ticket.created_at.desc()).limit(limit)))
 
 
@@ -76,12 +81,17 @@ def update_ticket_details(
 
 
 def update_ticket_status(
-    session: Session, *, tenant_id: str, ticket_id: str, new_status: str
+    session: Session, *, tenant_id: str, ticket_id: str, new_status: str,
+    actor: str = "system", reason: str = "workflow status update",
 ) -> Ticket:
     ticket = get_ticket(session, tenant_id=tenant_id, ticket_id=ticket_id)
     if new_status not in ALLOWED_STATUS_TRANSITIONS[ticket.status]:
         raise InvalidTicketTransition(f"cannot move ticket from {ticket.status} to {new_status}")
+    previous_status = ticket.status
     ticket.status = new_status
+    session.add(AuditEvent(tenant_id=tenant_id, ticket_id=ticket_id, action="ticket_status_changed",
+        target_type="ticket", target_id=ticket_id, outcome="success",
+        details={"from": previous_status, "to": new_status, "actor": actor, "reason": reason}))
     session.flush()
     return ticket
 

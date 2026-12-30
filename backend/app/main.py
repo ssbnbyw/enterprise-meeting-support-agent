@@ -8,11 +8,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.health import router as health_router
 from app.api.approvals import router as approvals_router
+from app.api.conversations import router as conversations_router
+from app.api.knowledge import router as knowledge_router
+from app.api.feedback import router as feedback_router
+from app.api.evaluations import router as evaluations_router
 from app.api.runs import router as runs_router
 from app.api.tickets import router as tickets_router
 from app.db.session import make_engine, make_session_factory
 from app.providers.settings import ModelSettings, build_model_provider
 from app.workflow.runtime import compile_runtime_graph
+from app.workflow.conversation import compile_conversation_graph
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
@@ -36,6 +41,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 application.state.workflow_graph = compile_runtime_graph(
                     session_factory, model_provider, checkpointer
                 )
+                application.state.conversation_graph = compile_conversation_graph(checkpointer)
                 yield
         else:
             from langgraph.checkpoint.sqlite import SqliteSaver
@@ -45,6 +51,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 application.state.workflow_graph = compile_runtime_graph(
                     session_factory, model_provider, checkpointer
                 )
+                application.state.conversation_graph = compile_conversation_graph(checkpointer)
                 yield
         if hasattr(model_provider, "close"):
             model_provider.close()
@@ -71,6 +78,10 @@ def create_app(database_url: str | None = None) -> FastAPI:
         expose_headers=["X-Agent-Run-Id"],
     )
     application.include_router(health_router)
+    application.include_router(conversations_router)
+    application.include_router(knowledge_router)
+    application.include_router(feedback_router)
+    application.include_router(evaluations_router)
     application.include_router(tickets_router)
     application.include_router(approvals_router)
     application.include_router(runs_router)

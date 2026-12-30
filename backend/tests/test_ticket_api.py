@@ -4,11 +4,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 import app.models  # noqa: F401 - import models so SQLAlchemy registers all tables.
-from app.api.schemas.tickets import TicketDetailsUpdate, TicketStatusUpdate
-from app.api.tickets import read_ticket, read_tickets, update_details, update_status
+from app.api.schemas.tickets import TicketDetailsUpdate, TicketInternalUpdate, TicketStatusUpdate
+from app.api.tickets import read_ticket, read_ticket_context, read_tickets, update_details, update_internal, update_status
 from app.db.base import Base
 from app.db.session import make_engine
-from app.models import Ticket
+from app.models import AgentRun, AuditEvent, Conversation, ConversationMessage, Ticket
 from app.services.demo_seed import seed_demo_data
 
 
@@ -38,6 +38,12 @@ def test_ticket_list_is_tenant_scoped_and_can_filter_status() -> None:
             session, tenant_id="tenant-northstar", status="in_progress", limit=100
         )
         assert [ticket.id for ticket in filtered] == ["ticket-request-access"]
+        by_category = read_tickets(session, tenant_id="tenant-northstar", status=None,
+                                   category="转写可用性", limit=100)
+        assert [ticket.id for ticket in by_category] == ["ticket-transcript-disabled"]
+        high_transcript = read_tickets(session, tenant_id="tenant-northstar", status=None,
+                                       category="转写可用性", priority="high", limit=100)
+        assert [ticket.id for ticket in high_transcript] == ["ticket-transcript-disabled"]
 
 
 def test_ticket_details_can_be_completed_with_tenant_owned_references() -> None:
@@ -101,6 +107,38 @@ def test_resolved_ticket_is_terminal() -> None:
                 session=session,
             )
         assert error.value.status_code == 409
+
+
+def test_ticket_context_includes_conversation_evidence_draft_and_runs() -> None:
+    with make_test_session() as session:
+        seed_demo_data(session)
+        conversation = Conversation(id="context-conversation", tenant_id="tenant-northstar",
+                                    status="submitted", draft={"category_source": "Agent 建议"})
+        session.add(conversation)
+        session.flush()
+        ticket = session.get(Ticket, "ticket-request-access")
+        ticket.conversation_id = conversation.id
+        session.add(ConversationMessage(conversation_id=conversation.id, role="user",
+                                        content="无法打开录制", citations=[]))
+        session.add(AgentRun(ticket_id=ticket.id, thread_id="context-run", status="ready_to_reply"))
+        session.flush()
+        context = read_ticket_context(ticket.id, "tenant-northstar", session)
+        assert context["messages"][0].content == "无法打开录制"
+        assert context["draft"]["category_source"] == "Agent 建议"
+        assert context["runs"][0]["status"] == "ready_to_reply"
+
+
+def test_internal_notes_reply_draft_and_status_audit_are_persisted() -> None:
+    with make_test_session() as session:
+        seed_demo_data(session)
+        updated = update_internal("ticket-request-access", "tenant-northstar",
+            TicketInternalUpdate(internal_note="检查分享名单", reply_draft="请重新打开录制"), session)
+        assert updated.internal_note == "检查分享名单"
+        assert updated.reply_draft == "请重新打开录制"
+        update_status("ticket-request-access", "tenant-northstar",
+            TicketStatusUpdate(status="in_progress", actor="member-support-1", reason="开始核查"), session)
+        event = session.query(AuditEvent).filter_by(ticket_id="ticket-request-access").one()
+        assert event.details == {"from": "open", "to": "in_progress", "actor": "member-support-1", "reason": "开始核查"}
 
 
 def test_ticket_routes_are_registered_in_api_schema() -> None:

@@ -148,6 +148,8 @@ def seed_demo_data(session: Session) -> dict[str, int]:
             recording_asset_id="asset-disabled-transcript",
             title="会议没有转写内容",
             description="我可以打开录制，但详情页没有逐字稿。",
+            category="转写可用性",
+            priority="high",
         ),
         Ticket(
             id="ticket-needs-info",
