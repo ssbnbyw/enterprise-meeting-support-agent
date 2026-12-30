@@ -1,7 +1,13 @@
+"""Knowledge corpus built from the LLM-Wiki Markdown pages.
+
+The wiki pages under ``backend/wiki/pages`` are the source of truth. They are
+adapted at import time into ``RuleDocument`` objects for indexing.
+"""
 from dataclasses import dataclass
 
+from app.retrieval.wiki import WikiPage, load_wiki, write_index
 
-SOURCE_VERSION = "public-rules-2026-12-30"
+SOURCE_VERSION = "wiki-2026.12"
 
 
 @dataclass(frozen=True)
@@ -10,70 +16,36 @@ class RuleDocument:
     title: str
     source_url: str
     body: str
+    source_version: str | None = None
+    doc_type: str = "rule"
+    status: str = "active"
+    effective_from: str | None = None
+    effective_to: str | None = None
+    tags: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()
+    related: tuple[str, ...] = ()
 
 
-PUBLIC_RULE_SUMMARIES = (
-    RuleDocument(
-        id="recording-sharing-options",
-        title="云录制分享范围",
-        source_url="https://meeting.tencent.com/support/topic/2070/index.html",
-        body=(
-            "云录制可按指定用户或链接等方式分享。企业场景还可能配置为同企业成员申请权限查看。"
-            "客服应先核实当前文件的分享范围，再说明申请人可以采取的步骤。"
-        ),
-    ),
-    RuleDocument(
-        id="same-company-access-request",
-        title="同企业成员申请访问",
-        source_url="https://meeting.tencent.com/support/topic/2070/index.html",
-        body=(
-            "只有当前分享设置支持同企业申请权限时，企业内成员才走访问申请流程。"
-            "外部账号不应被系统自动加入该申请范围。"
-        ),
-    ),
-    RuleDocument(
-        id="recording-owner-management",
-        title="录制文件管理角色",
-        source_url="https://meeting.tencent.com/support/topic/1843/index.html",
-        body=(
-            "会议创建者可以管理云录制分享设置。访问者能执行的操作范围更小，不能默认修改文件分享权限。"
-        ),
-    ),
-    RuleDocument(
-        id="designated-host-management",
-        title="指定主持人管理云录制",
-        source_url="https://meeting.tencent.com/support/topic/1155/",
-        body=(
-            "企业设置允许指定主持人管理云录制时，该场会议被指定的主持人可拥有相应录制管理能力。"
-            "审批资格应结合企业设置和该场会议的主持人关系判断。"
-        ),
-    ),
-    RuleDocument(
-        id="transcript-availability",
-        title="转写内容可用条件",
-        source_url="https://meeting.tencent.com/support/topic/1865/index.html",
-        body=(
-            "是否生成和展示转写内容受录制转写配置及会议录制情况影响。没有转写内容时，"
-            "客服应先核实功能设置和录制状态，不应承诺可以补出不存在的逐字稿。"
-        ),
-    ),
-    RuleDocument(
-        id="enterprise-recording-settings",
-        title="企业录制设置约束",
-        source_url="https://meeting.tencent.com/support/topic/1155/",
-        body=(
-            "企业可以统一配置录制相关能力；部分设置锁定后，普通成员不能通过个人设置绕过企业策略。"
-            "遇到配置限制时应转交有相应管理权限的角色。"
-        ),
-    ),
-    RuleDocument(
-        id="cloud-storage-capacity",
-        title="云端存储空间状态",
-        source_url="https://meeting.tencent.com/support/topic/1843/index.html",
-        body=(
-            "企业云端存储达到容量限制会影响新生成的录制等沉淀内容。排查时要查看资源状态和容量信息，"
-            "不能将新内容生成受阻误判为既有录制分享权限不足。"
-        ),
-    ),
-)
+def _page_to_document(page: WikiPage) -> RuleDocument:
+    body = "\n\n".join(f"## {section.heading}\n{section.text}" for section in page.sections)
+    return RuleDocument(
+        id=page.id,
+        title=page.title,
+        source_url=page.source_url,
+        body=body,
+        source_version=page.version or SOURCE_VERSION,
+        doc_type=page.doc_type,
+        status=page.status,
+        effective_from=page.effective_from.isoformat() if page.effective_from else None,
+        effective_to=page.effective_to.isoformat() if page.effective_to else None,
+        tags=page.tags,
+        aliases=page.aliases,
+        related=tuple(dict.fromkeys((*page.related, *page.links))),
+    )
 
+
+def load_wiki_documents() -> tuple[RuleDocument, ...]:
+    return tuple(_page_to_document(page) for page in load_wiki())
+
+
+PUBLIC_RULE_SUMMARIES: tuple[RuleDocument, ...] = load_wiki_documents()

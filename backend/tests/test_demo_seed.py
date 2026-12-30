@@ -29,6 +29,7 @@ def test_seed_is_repeatable_and_has_expected_counts() -> None:
             "meetings": 1,
             "recording_assets": 4,
             "tickets": 6,
+            "app_users": 6,
         }
         assert second == first
 
@@ -75,8 +76,11 @@ def test_demo_setup_indexes_versioned_public_rules() -> None:
 
         documents = session.query(KnowledgeDocument).all()
         assert count >= len(PUBLIC_RULE_SUMMARIES)
-        assert len(documents) == len(PUBLIC_RULE_SUMMARIES)
-        assert all(document.source_version == SOURCE_VERSION for document in documents)
+        assert len(documents) == len(PUBLIC_RULE_SUMMARIES) == 64
+        assert all(document.source_version for document in documents)
+        assert sum(document.is_active for document in documents) == 62
+        inactive = {document.id for document in documents if not document.is_active}
+        assert inactive == {"recording-share-permission-legacy", "trial-storage-policy-2025"}
 
 
 def test_missing_context_requests_only_the_next_useful_information() -> None:

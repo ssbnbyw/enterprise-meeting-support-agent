@@ -1,6 +1,7 @@
 import re
 import secrets
 import json
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -14,8 +15,15 @@ from app.api.schemas.conversations import (
     ConfirmCreate, ConversationRead, DraftRead, DraftUpdate, MessageCreate, MessageRead,
 )
 from app.api.schemas.tickets import TicketRead
-from app.models import Conversation, ConversationMessage, Meeting, Ticket
-from app.retrieval.search import retrieve
+from app.models import AuditEvent, Conversation, ConversationMessage, Meeting, Ticket
+from app.observability.trace_store import enqueue_trace
+from app.observability.tracing import get_trace_id, log_trace, record_error, set_trace_context, span, start_trace
+from app.services.assistant import generate_reply
+from app.models.ticket import compute_sla_due
+from app.services.auth import ROLE_APPLICANT, ROLE_KNOWLEDGE_ADMIN
+from app.services.identity import acting_as, get_current_identity
+from app.services.drafts import build_ticket_draft
+from app.services.notifications import notify_ticket_created
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 SessionDependency = Annotated[Session, Depends(get_session)]
@@ -32,6 +40,10 @@ def _get_conversation(session: Session, tenant_id: str, conversation_id: str) ->
     ))
     if conversation is None:
         raise HTTPException(status_code=404, detail="conversation not found")
+    identity = get_current_identity()
+    if identity.authenticated and identity.role == ROLE_APPLICANT:
+        if conversation.created_by_user_id != identity.user_id:
+            raise HTTPException(status_code=404, detail="conversation not found")
     return conversation
 
 
@@ -43,9 +55,50 @@ def _read(session: Session, conversation: Conversation) -> dict:
             "status": conversation.status, "messages": messages}
 
 
+@router.get("")
+def list_conversations(session: SessionDependency, tenant_id: str = DEFAULT_TENANT,
+                       limit: int = 30) -> list[dict]:
+    identity = get_current_identity()
+    if identity.authenticated and identity.role == ROLE_KNOWLEDGE_ADMIN:
+        raise HTTPException(status_code=403, detail="当前账号角色无权查看会话")
+    bounded_limit = max(1, min(limit, 100))
+    statement = select(Conversation).where(Conversation.tenant_id == tenant_id)
+    if identity.authenticated and identity.role == ROLE_APPLICANT:
+        statement = statement.where(Conversation.created_by_user_id == identity.user_id)
+    conversations = session.scalars(
+        statement.order_by(Conversation.updated_at.desc(), Conversation.created_at.desc()).limit(bounded_limit)
+    ).all()
+    summaries: list[dict] = []
+    for conversation in conversations:
+        messages = session.scalars(select(ConversationMessage).where(
+            ConversationMessage.conversation_id == conversation.id
+        ).order_by(ConversationMessage.created_at, ConversationMessage.id)).all()
+        first_user = next((item for item in messages if item.role == "user"), None)
+        last_message = messages[-1] if messages else None
+        title = (first_user.content.strip()[:60] if first_user is not None else "新会话")
+        summaries.append({
+            "id": conversation.id,
+            "tenant_id": conversation.tenant_id,
+            "status": conversation.status,
+            "title": title or "新会话",
+            "preview": (last_message.content.strip()[:120] if last_message is not None else ""),
+            "message_count": len(messages),
+            "created_at": conversation.created_at,
+            "updated_at": conversation.updated_at,
+            "has_draft": bool(conversation.draft),
+        })
+    return summaries
+
+
 @router.post("", response_model=ConversationRead, status_code=201)
 def create_conversation(session: SessionDependency, tenant_id: str = DEFAULT_TENANT) -> dict:
-    conversation = Conversation(tenant_id=tenant_id)
+    identity = get_current_identity()
+    if identity.authenticated and identity.role == ROLE_KNOWLEDGE_ADMIN:
+        raise HTTPException(status_code=403, detail="当前账号角色无权发起会话")
+    conversation = Conversation(
+        tenant_id=tenant_id,
+        created_by_user_id=identity.user_id if identity.authenticated else None,
+    )
     session.add(conversation)
     session.flush()
     return _read(session, conversation)
@@ -63,7 +116,26 @@ def send_message(conversation_id: str, payload: MessageCreate, request: Request,
     conversation = _get_conversation(session, tenant_id, conversation_id)
     if conversation.status == "submitted":
         raise HTTPException(status_code=409, detail="ticket already submitted")
-    user_message = ConversationMessage(conversation_id=conversation.id, role="user", content=payload.content)
+    prior_user_messages = session.scalars(select(ConversationMessage).where(
+        ConversationMessage.conversation_id == conversation.id,
+        ConversationMessage.role == "user").order_by(ConversationMessage.created_at, ConversationMessage.id)).all()
+    latest_created = session.scalar(select(ConversationMessage.created_at).where(
+        ConversationMessage.conversation_id == conversation.id
+    ).order_by(ConversationMessage.created_at.desc()).limit(1))
+
+    def _next_message_time() -> datetime:
+        nonlocal latest_created
+        candidate = datetime.now(timezone.utc)
+        if latest_created is not None:
+            existing = latest_created if latest_created.tzinfo is not None else latest_created.replace(tzinfo=timezone.utc)
+            if candidate <= existing:
+                candidate = existing + timedelta(microseconds=1)
+        latest_created = candidate
+        return candidate
+
+    user_time = _next_message_time()
+    user_message = ConversationMessage(conversation_id=conversation.id, role="user", content=payload.content,
+                                       created_at=user_time)
     session.add(user_message)
     session.flush()
     graph = getattr(request.app.state, "conversation_graph", None)
@@ -71,66 +143,69 @@ def send_message(conversation_id: str, payload: MessageCreate, request: Request,
         graph.invoke({"tenant_id": tenant_id, "conversation_id": conversation.id,
                       "history": [payload.content]},
                      {"configurable": {"thread_id": f"{tenant_id}:{conversation.id}"}})
-    meeting_no = re.search(r"\b\d{3}[- ]?\d{3}[- ]?\d{3}\b", payload.content)
-    earlier = session.scalars(select(ConversationMessage).where(
-        ConversationMessage.conversation_id == conversation.id,
-        ConversationMessage.role == "user")).all()
-    if not meeting_no:
-        for message in earlier:
-            meeting_no = re.search(r"\b\d{3}[- ]?\d{3}[- ]?\d{3}\b", message.content)
-            if meeting_no:
-                break
     provider = getattr(request.app.state, "model_provider", None)
-    citations: list[dict] = []
-    in_scope = any(word in payload.content for word in ("会议", "录制", "转写", "工单", "权限", "分享"))
-    answer = "我可以协助排查会议云录制和转写的访问与可用性。请描述遇到的问题；如果涉及具体会议，请提供会议号或大致时间。"
-    if not in_scope:
-        answer = "这个问题超出当前会议云录制与转写支持范围，我无法核实或执行相关操作。你可以补充与会议录制/转写有关的问题，或创建工单交由支持人员处理。"
-    elif provider is not None:
-        try:
-            results = retrieve(session, query=payload.content, embedding_provider=provider, limit=3)
-        except Exception:
-            results = []
-        relevant = [item for item in results if item.score >= 0.38]
-        if relevant:
-            answer = "根据当前知识库，" + "；".join(item.text for item in relevant[:2])
-            citations = [{"document_id": item.citation.document_id, "title": item.citation.title,
-                          "source_url": item.citation.source_url,
-                          "source_version": item.citation.source_version,
-                          "chunk_index": item.citation.chunk_index} for item in relevant]
-            answer += "\n\n若仍未解决，可以创建工单，我会把这段对话和引用一并带入草稿。"
-        else:
-            answer = "现有知识库没有足够依据确认具体原因。我可以继续根据会议号核对合成演示数据，或整理工单交给支持人员。"
-    if in_scope and any(word in payload.content for word in ("会议", "转写", "录制", "工单")) and not meeting_no:
-        answer += "\n\n为核对具体资源，请补充会议号（例如 846-210-375）；你也可以直接创建工单，稍后再补充。"
-    elif meeting_no:
-        normalized_no = meeting_no.group(0).replace(" ", "-")
-        meeting = session.scalar(select(Meeting).where(Meeting.tenant_id == tenant_id,
-                                                       Meeting.meeting_no == normalized_no))
-        answer += (f"\n\n已在演示数据中找到会议“{meeting.subject}”（{normalized_no}）。" if meeting
-                   else f"\n\n演示数据中未找到会议号 {normalized_no}，我不会推断其资源状态。")
-    session.add(ConversationMessage(conversation_id=conversation.id, role="assistant",
-                                    content=answer, citations=citations))
+    with span("conversation.answer", history_turns=len(prior_user_messages)) as answer_span:
+        reply = generate_reply(
+            session,
+            provider,
+            tenant_id=tenant_id,
+            query=payload.content,
+            history=[message.content for message in prior_user_messages],
+            answer_mode=getattr(request.app.state, "answer_mode", "extractive"),
+        )
+        answer_span["answered"] = bool(reply.meta.get("answered"))
+        answer_span["intent"] = reply.meta.get("intent")
+    with span("conversation.persist", citations=len(reply.citations)):
+        session.add(ConversationMessage(conversation_id=conversation.id, role="assistant",
+                                        content=reply.content, citations=reply.citations, meta=reply.meta,
+                                        created_at=_next_message_time()))
+        session.flush()
     return _read(session, conversation)
 
 
 @router.post("/{conversation_id}/messages/stream", response_class=StreamingResponse)
 def stream_message(conversation_id: str, payload: MessageCreate, request: Request,
                    session: SessionDependency, tenant_id: str = DEFAULT_TENANT) -> StreamingResponse:
+    trace_id = getattr(getattr(request, "state", None), "trace_id", None) or get_trace_id()
+    captured_identity = get_current_identity()
+
     def events():
-        yield _sse("status", {"status": "retrieving", "conversation_id": conversation_id})
+        trace = start_trace(trace_id, method="POST", path=f"/conversations/{conversation_id}/messages/stream")
+        if captured_identity.authenticated:
+            set_trace_context(tenant_id=captured_identity.tenant_id, user_id=captured_identity.user_id)
+        else:
+            set_trace_context(tenant_id=tenant_id)
+        stream_path = f"/conversations/{conversation_id}/messages/stream"
+        engine = getattr(request.app.state, "engine", None)
+        yield _sse("status", {"status": "retrieving", "conversation_id": conversation_id, "trace_id": trace["trace_id"]})
         try:
-            result = send_message(conversation_id, payload, request, session, tenant_id)
+            with acting_as(captured_identity):
+                result = send_message(conversation_id, payload, request, session, tenant_id)
             session.commit()
             messages = [MessageRead.model_validate(item).model_dump(mode="json") for item in result["messages"]]
-            yield _sse("message", {"messages": messages})
-            yield _sse("completed", {"status": result["status"], "conversation_id": conversation_id})
+            yield _sse("message", {"messages": messages, "trace_id": trace["trace_id"]})
+            yield _sse("completed", {"status": result["status"], "conversation_id": conversation_id,
+                                     "trace_id": trace["trace_id"]})
+            log_trace(trace, method="POST", path=stream_path, status=200)
+            enqueue_trace(trace, method="POST", path=stream_path,
+                          route="/conversations/{conversation_id}/messages/stream", status_code=200)
         except HTTPException as error:
             session.rollback()
-            yield _sse("error", {"code": f"conversation_http_{error.status_code}"})
-        except Exception:
+            record_error(f"http_{error.status_code}", stage="stream")
+            yield _sse("error", {"code": f"conversation_http_{error.status_code}", "trace_id": trace["trace_id"]})
+            log_trace(trace, method="POST", path=stream_path, status=error.status_code,
+                      error=f"http_{error.status_code}")
+            enqueue_trace(trace, method="POST", path=stream_path,
+                          route="/conversations/{conversation_id}/messages/stream",
+                          status_code=error.status_code, error=f"http_{error.status_code}")
+        except Exception as error:
             session.rollback()
-            yield _sse("error", {"code": "conversation_processing_failed"})
+            record_error(error, stage="stream")
+            yield _sse("error", {"code": "conversation_processing_failed", "trace_id": trace["trace_id"]})
+            log_trace(trace, method="POST", path=stream_path, status=500, error=type(error).__name__)
+            enqueue_trace(trace, method="POST", path=stream_path,
+                          route="/conversations/{conversation_id}/messages/stream",
+                          status_code=500, error=type(error).__name__)
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
@@ -141,34 +216,10 @@ def create_draft(conversation_id: str, session: SessionDependency,
     conversation = _get_conversation(session, tenant_id, conversation_id)
     if conversation.status == "submitted":
         raise HTTPException(status_code=409, detail="ticket already submitted")
-    messages = session.scalars(select(ConversationMessage).where(
-        ConversationMessage.conversation_id == conversation.id,
-        ConversationMessage.role == "user").order_by(ConversationMessage.created_at)).all()
-    if not messages:
-        raise HTTPException(status_code=422, detail="请先描述遇到的问题")
-    description = "\n".join(f"用户：{item.content}" for item in messages)
-    last = messages[-1].content
-    meeting_no_match = re.search(r"\b\d{3}[- ]?\d{3}[- ]?\d{3}\b", description)
-    category = "转写可用性" if "转写" in description else "录制状态" if "录制" in description else "访问权限"
-    draft = {"title": last[:60], "description": description, "category": category,
-             "priority": "normal", "meeting_no": meeting_no_match.group(0).replace(" ", "-") if meeting_no_match else "",
-             "meeting_no_source": "用户原话" if meeting_no_match else "待补充",
-             "resource": "转写" if "转写" in description else "云录制",
-             "tried_steps": "", "category_source": "Agent 建议，待用户确认",
-             "citations": [citation for item in session.scalars(select(ConversationMessage).where(
-                 ConversationMessage.conversation_id == conversation.id)) for citation in item.citations],
-             "conversation_id": conversation.id}
-    related_statement = select(Ticket).where(
-        Ticket.tenant_id == tenant_id,
-        Ticket.status.not_in(["resolved"]),
-        or_(Ticket.conversation_id == conversation.id,
-            Ticket.meeting_id == session.scalar(select(Meeting.id).where(
-                Meeting.tenant_id == tenant_id,
-                Meeting.meeting_no == meeting_no_match.group(0).replace(" ", "-")
-            )) if meeting_no_match else False),
-    )
-    draft["related_tickets"] = [{"id": ticket.id, "title": ticket.title, "status": ticket.status}
-                                for ticket in session.scalars(related_statement).all()]
+    try:
+        draft = build_ticket_draft(session, tenant_id=tenant_id, conversation=conversation)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     conversation.draft = draft
     conversation.confirmation_token = secrets.token_urlsafe(24)
     conversation.status = "draft"
@@ -251,19 +302,35 @@ def confirm_draft(conversation_id: str, payload: ConfirmCreate, session: Session
         if existing_ticket is not None:
             return {"ticket": TicketRead.model_validate(existing_ticket), "created": False}
         raise HTTPException(status_code=409, detail="工单草稿正在提交或已失效")
-    ticket = Ticket(tenant_id=tenant_id, meeting_id=meeting_id, conversation_id=conversation.id,
-                    title=conversation.draft["title"],
-                    description=conversation.draft["description"], category=conversation.draft["category"],
-                    priority=conversation.draft["priority"])
-    session.add(ticket)
-    try:
-        session.flush()
-    except IntegrityError:
-        session.rollback()
-        existing_ticket = session.scalar(select(Ticket).where(Ticket.conversation_id == conversation_id))
-        if existing_ticket is not None and existing_ticket.tenant_id == tenant_id:
-            return {"ticket": TicketRead.model_validate(existing_ticket), "created": False}
-        raise
+    identity = get_current_identity()
+    created_at = datetime.now(timezone.utc)
+    with span("ticket.create", conversation_id=conversation.id, priority=conversation.draft["priority"]) as create_span:
+        ticket = Ticket(tenant_id=tenant_id, meeting_id=meeting_id, conversation_id=conversation.id,
+                        title=conversation.draft["title"],
+                        description=conversation.draft["description"], category=conversation.draft["category"],
+                        priority=conversation.draft["priority"],
+                        created_at=created_at,
+                        sla_due_at=compute_sla_due(conversation.draft["priority"], created_at),
+                        applicant_user_id=identity.user_id if identity.authenticated else None)
+        session.add(ticket)
+        try:
+            session.flush()
+        except IntegrityError:
+            session.rollback()
+            existing_ticket = session.scalar(select(Ticket).where(Ticket.conversation_id == conversation_id))
+            if existing_ticket is not None and existing_ticket.tenant_id == tenant_id:
+                return {"ticket": TicketRead.model_validate(existing_ticket), "created": False}
+            raise
+        create_span["ticket_id"] = ticket.id
     conversation.status = "submitted"
     conversation.draft = {**conversation.draft, "ticket_id": ticket.id, "idempotency_key": idempotency_key}
+    session.add(AuditEvent(
+        tenant_id=tenant_id, ticket_id=ticket.id, action="ticket_created",
+        target_type="ticket", target_id=ticket.id, outcome="success",
+        trace_id=get_trace_id(),
+        details={"source": "conversation_confirm", "category": ticket.category,
+                 "priority": ticket.priority, "idempotency_key": idempotency_key},
+    ))
+    notify_ticket_created(session, ticket)
+    session.flush()
     return {"ticket": TicketRead.model_validate(ticket), "created": True}

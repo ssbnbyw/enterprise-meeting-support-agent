@@ -18,6 +18,8 @@ from app.services.approvals import (
     create_access_request,
     decide_access_request,
 )
+from app.services.auth import ROLE_SUPPORT
+from app.services.identity import get_current_identity, require_support_or_admin
 from app.services.tickets import (
     ALLOWED_STATUS_TRANSITIONS,
     InvalidTicketReference,
@@ -78,7 +80,11 @@ def run_event_stream(
     initial_state: dict[str, Any],
     thread_id: str,
     on_finished: Callable[[str], None] | None = None,
+    trace_id: str | None = None,
 ) -> Iterator[str]:
+    from app.observability.tracing import get_trace_id, log_trace, record_error, start_trace
+    trace_id = trace_id or get_trace_id()
+    trace = start_trace(trace_id)
     config = {"configurable": {"thread_id": thread_id}}
     final_status = "failed"
     interrupt_status = "waiting_for_input"
@@ -104,11 +110,14 @@ def run_event_stream(
                 "next_action": state.get("next_action"),
                 "evidence": state.get("evidence", []),
                 "interrupted": bool(snapshot.next),
+                "trace_id": trace["trace_id"],
             },
         )
-    except Exception:
-        yield encode_sse("error", {"code": "workflow_execution_failed"})
+    except Exception as error:
+        record_error(error, stage="workflow")
+        yield encode_sse("error", {"code": "workflow_execution_failed", "trace_id": trace["trace_id"]})
     finally:
+        log_trace(trace, method="POST", path="/agent-runs/stream", status=200, stream_status=final_status)
         if on_finished is not None:
             on_finished(final_status)
 
@@ -124,6 +133,7 @@ def start_diagnosis(
     tenant_id: str = Query(min_length=1),
     session: Session = Depends(get_session),
 ) -> StreamingResponse:
+    require_support_or_admin()
     ticket = session.scalar(
         select(Ticket).where(Ticket.id == ticket_id, Ticket.tenant_id == tenant_id)
     )
@@ -150,7 +160,8 @@ def start_diagnosis(
         persist_run_status(request.app.state.session_factory, run_id, ticket.id, final_status)
 
     return StreamingResponse(
-        run_event_stream(graph, initial_state, thread_id, persist_status),
+        run_event_stream(graph, initial_state, thread_id, persist_status,
+                         getattr(getattr(request, "state", None), "trace_id", None)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Agent-Run-Id": run_id},
     )
@@ -165,6 +176,12 @@ def resume_diagnosis(
     actor_member_id: str | None = Header(default=None, alias="X-Demo-Actor-Id"),
     session: Session = Depends(get_session),
 ) -> StreamingResponse:
+    require_support_or_admin()
+    identity = get_current_identity()
+    if identity.authenticated:
+        if not identity.member_id:
+            raise HTTPException(status_code=403, detail="当前账号未绑定企业成员，无法作为审批人")
+        actor_member_id = identity.member_id
     agent_run = session.scalar(
         select(AgentRun)
         .join(Ticket, Ticket.id == AgentRun.ticket_id)
@@ -262,7 +279,8 @@ def resume_diagnosis(
     agent_run.status = "running"
     session.commit()
     return StreamingResponse(
-        run_event_stream(graph, Command(resume=resume_value), agent_run.thread_id, persist_status),
+        run_event_stream(graph, Command(resume=resume_value), agent_run.thread_id, persist_status,
+                         getattr(getattr(request, "state", None), "trace_id", None)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Agent-Run-Id": run_id},
     )

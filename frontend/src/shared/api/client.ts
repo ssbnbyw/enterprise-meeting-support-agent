@@ -1,6 +1,24 @@
-import type { Conversation, EvaluationRun, RunCompleted, RunEvent, RunInterrupt, RunResumeInput, Ticket, TicketDraft, TicketStatus } from "./types";
+import type { AuditEvent, AuthUser, Conversation, ConversationSummary, EvaluationRun, KnowledgeDocument, KnowledgeDocumentImport, KnowledgeGap, KnowledgeSearchResponse, LoginResult, NotificationRecord, PublicTicket, RunCompleted, RunEvent, RunInterrupt, RunResumeInput, Ticket, TicketDraft, TicketReply, TicketStats, TicketStatus, TraceDetail, TraceSummary, WikiStatus } from "./types";
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+const TOKEN_KEY = "meeting-support-auth-token";
+
+export function getAuthToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setAuthToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token);
+}
+
+export function clearAuthToken(): void {
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+export function authHeaders(): Record<string, string> {
+  const token = getAuthToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
 
 export class ApiError extends Error {
   constructor(
@@ -12,21 +30,81 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${apiBase}${path}`, {
-    ...init,
-    headers: { Accept: "application/json", ...init?.headers },
-  });
+async function request<T>(path: string, init?: RequestInit, options: { skipAuth?: boolean } = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-Request-Id": crypto.randomUUID(),
+    ...(options.skipAuth ? {} : authHeaders()),
+    ...(init?.headers as Record<string, string> | undefined),
+  };
+  const response = await fetch(`${apiBase}${path}`, { ...init, headers });
   if (!response.ok) {
-    throw new ApiError(`请求失败（${response.status}）`, response.status);
+    const traceId = response.headers.get("X-Request-Id");
+    let detail = "";
+    try {
+      const payload = (await response.json()) as { detail?: unknown };
+      if (typeof payload.detail === "string") detail = payload.detail;
+    } catch {
+      detail = "";
+    }
+    throw new ApiError(
+      `请求失败（${response.status}）${detail ? `：${detail}` : ""}${traceId ? `，trace: ${traceId}` : ""}`,
+      response.status,
+    );
   }
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
-export function listTickets(tenantId: string, filters: { status?: string; category?: string; priority?: string } = {}): Promise<Ticket[]> {
+export function login(email: string, password: string): Promise<LoginResult> {
+  return request<LoginResult>("/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  }, { skipAuth: true });
+}
+
+export function fetchMe(): Promise<AuthUser> {
+  return request<AuthUser>("/auth/me");
+}
+
+export function listTickets(
+  tenantId: string,
+  filters: { status?: string; category?: string; priority?: string; q?: string; sort?: string; assignee?: string } = {},
+): Promise<Ticket[]> {
   const query = new URLSearchParams({ tenant_id: tenantId });
   Object.entries(filters).forEach(([key, value]) => { if (value) query.set(key, value); });
   return request<Ticket[]>(`/tickets?${query}`);
+}
+
+export function getTicketStats(tenantId: string): Promise<TicketStats> {
+  return request<TicketStats>(`/tickets/stats?tenant_id=${encodeURIComponent(tenantId)}`);
+}
+
+export function getTicketAudit(tenantId: string, ticketId: string): Promise<AuditEvent[]> {
+  return request<AuditEvent[]>(`/tickets/${encodeURIComponent(ticketId)}/audit?tenant_id=${encodeURIComponent(tenantId)}`);
+}
+
+export function assignTicket(tenantId: string, ticketId: string, assignee: string): Promise<Ticket> {
+  return request<Ticket>(`/tickets/${encodeURIComponent(ticketId)}/assign?tenant_id=${encodeURIComponent(tenantId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ assignee }),
+  });
+}
+
+export async function downloadTicketsCsv(tenantId: string): Promise<void> {
+  const response = await fetch(`${apiBase}/tickets/export?tenant_id=${encodeURIComponent(tenantId)}`, {
+    headers: { Accept: "text/csv", ...authHeaders() },
+  });
+  if (!response.ok) throw new ApiError(`导出失败（${response.status}）`, response.status);
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "tickets.csv";
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 export function createConversation(tenantId: string): Promise<Conversation> {
@@ -40,7 +118,9 @@ export function getConversation(tenantId: string, id: string): Promise<Conversat
 export async function sendChatMessage(tenantId: string, id: string, content: string,
                                       onStatus?: (status: string) => void): Promise<Conversation> {
   const response = await fetch(`${apiBase}/conversations/${encodeURIComponent(id)}/messages/stream?tenant_id=${encodeURIComponent(tenantId)}`, {
-    method: "POST", headers: { Accept: "text/event-stream", "Content-Type": "application/json" }, body: JSON.stringify({ content }),
+    method: "POST",
+    headers: { Accept: "text/event-stream", "Content-Type": "application/json", "X-Request-Id": crypto.randomUUID(), ...authHeaders() },
+    body: JSON.stringify({ content }),
   });
   if (!response.ok || !response.body) throw new ApiError(`消息发送失败（${response.status}）`, response.status);
   const reader = response.body.getReader();
@@ -61,7 +141,12 @@ export async function sendChatMessage(tenantId: string, id: string, content: str
       if (event === "message" && Array.isArray(payload.messages)) {
         conversation = { id, tenant_id: tenantId, status: "active", messages: payload.messages as Conversation["messages"] };
       }
-      if (event === "error") throw new ApiError("会话处理失败，请稍后重试。", response.status || 500);
+      if (event === "error") {
+        throw new ApiError(
+          `会话处理失败，请稍后重试。${payload.trace_id ? `（trace: ${String(payload.trace_id)}）` : ""}`,
+          response.status || 500,
+        );
+      }
     }
     if (done) break;
   }
@@ -80,8 +165,7 @@ export function updateTicketDraft(tenantId: string, id: string, draft: Pick<Tick
 }
 
 export function cancelTicketDraft(tenantId: string, id: string): Promise<void> {
-  return fetch(`${apiBase}/conversations/${encodeURIComponent(id)}/draft?tenant_id=${encodeURIComponent(tenantId)}`, { method: "DELETE" })
-    .then((response) => { if (!response.ok) throw new ApiError(`取消草稿失败（${response.status}）`, response.status); });
+  return request<void>(`/conversations/${encodeURIComponent(id)}/draft?tenant_id=${encodeURIComponent(tenantId)}`, { method: "DELETE" });
 }
 
 export function associateRelatedTicket(tenantId: string, conversationId: string, ticketId: string): Promise<{ ticket: Ticket; associated: boolean }> {
@@ -94,12 +178,75 @@ export function submitKnowledgeFeedback(tenantId: string, conversationId: string
   });
 }
 
+export function getPublicTicket(trackingToken: string): Promise<PublicTicket> {
+  return request(`/public/tickets/${encodeURIComponent(trackingToken)}`, undefined, { skipAuth: true });
+}
+
+export function replyPublicTicket(trackingToken: string, body: string): Promise<{ ticket: PublicTicket; reply: { id: string; body: string; created_at: string } }> {
+  return request(`/public/tickets/${encodeURIComponent(trackingToken)}/replies`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body }),
+  }, { skipAuth: true });
+}
+
+export function ratePublicTicket(trackingToken: string, rating: number, comment?: string): Promise<PublicTicket> {
+  return request(`/public/tickets/${encodeURIComponent(trackingToken)}/csat`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rating, comment: comment || null }),
+  }, { skipAuth: true });
+}
+
+export function sendTicketReply(
+  tenantId: string,
+  ticketId: string,
+  body: string,
+  newStatus?: TicketStatus,
+): Promise<{ ticket: Ticket; reply: TicketReply }> {
+  const query = new URLSearchParams({ tenant_id: tenantId });
+  return request(`/tickets/${encodeURIComponent(ticketId)}/replies?${query}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ body, new_status: newStatus }),
+  });
+}
+
+export function listKnowledgeGaps(tenantId: string): Promise<KnowledgeGap[]> {
+  const query = new URLSearchParams({ tenant_id: tenantId });
+  return request<KnowledgeGap[]>(`/knowledge-gaps?${query}`);
+}
+
+export function updateKnowledgeGap(
+  tenantId: string,
+  gapId: string,
+  addressed: boolean,
+  addressedNote?: string,
+): Promise<KnowledgeGap> {
+  const query = new URLSearchParams({ tenant_id: tenantId });
+  return request(`/knowledge-gaps/${encodeURIComponent(gapId)}?${query}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ addressed, addressed_note: addressedNote ?? null }),
+  });
+}
+
+export function listKnowledgeDocuments(): Promise<KnowledgeDocument[]> {
+  return request<KnowledgeDocument[]>("/knowledge/documents");
+}
+
+export function importKnowledgeDocument(payload: KnowledgeDocumentImport): Promise<{ id: string; title: string; source_version: string; chunk_count: number }> {
+  return request("/knowledge/documents/import", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  });
+}
+
+export function setKnowledgeDocumentActive(documentId: string, active: boolean): Promise<{ id: string; is_active: boolean }> {
+  return request(`/knowledge/documents/${encodeURIComponent(documentId)}/active?active=${active}`, { method: "PATCH" });
+}
+
 export function runEvaluation(tenantId: string): Promise<EvaluationRun> {
   return request(`/evaluations/run?tenant_id=${encodeURIComponent(tenantId)}`, { method: "POST" });
 }
 
 export function listEvaluationRuns(): Promise<EvaluationRun[]> {
-  return request("/evaluations/runs");
+  return request<EvaluationRun[]>("/evaluations/runs");
 }
 
 export function compareEvaluationRuns(runId: string, baselineId: string): Promise<{
@@ -107,6 +254,22 @@ export function compareEvaluationRuns(runId: string, baselineId: string): Promis
   metrics: Record<string, { baseline: number | null; current: number | null; delta: number | null }>;
 }> {
   return request(`/evaluations/runs/${encodeURIComponent(runId)}/compare/${encodeURIComponent(baselineId)}`);
+}
+
+export function evaluationReportUrl(runId: string, options: { baselineId?: string; download?: boolean } = {}): string {
+  const query = new URLSearchParams();
+  if (options.baselineId) query.set("baseline_id", options.baselineId);
+  if (options.download) query.set("download", "true");
+  const suffix = query.toString() ? `?${query}` : "";
+  return `${apiBase}/evaluations/runs/${encodeURIComponent(runId)}/report${suffix}`;
+}
+
+export async function fetchEvaluationReportHtml(runId: string, options: { baselineId?: string } = {}): Promise<string> {
+  const response = await fetch(evaluationReportUrl(runId, options), {
+    headers: { Accept: "text/html", ...authHeaders() },
+  });
+  if (!response.ok) throw new ApiError(`评测报告读取失败（${response.status}）`, response.status);
+  return await response.text();
 }
 
 export function confirmTicketDraft(tenantId: string, id: string, token: string): Promise<{ ticket: Ticket; created: boolean }> {
@@ -150,7 +313,7 @@ export async function diagnoseTicket(
   const query = new URLSearchParams({ tenant_id: tenantId });
   const response = await fetch(
     `${apiBase}/tickets/${encodeURIComponent(ticketId)}/diagnose?${query}`,
-    { method: "POST", headers: { Accept: "text/event-stream" }, signal },
+    { method: "POST", headers: { Accept: "text/event-stream", "X-Request-Id": crypto.randomUUID(), ...authHeaders() }, signal },
   );
   await consumeRunEvents(response, onEvent);
   const runId = response.headers.get("X-Agent-Run-Id");
@@ -167,7 +330,7 @@ export async function resumeAgentRun(
   signal?: AbortSignal,
 ): Promise<void> {
   const query = new URLSearchParams({ tenant_id: tenantId });
-  const headers: Record<string, string> = { Accept: "text/event-stream", "Content-Type": "application/json" };
+  const headers: Record<string, string> = { Accept: "text/event-stream", "Content-Type": "application/json", "X-Request-Id": crypto.randomUUID(), ...authHeaders() };
   if (actorMemberId) headers["X-Demo-Actor-Id"] = actorMemberId;
   const response = await fetch(`${apiBase}/agent-runs/${encodeURIComponent(runId)}/resume?${query}`, {
     method: "POST",
@@ -211,4 +374,54 @@ async function consumeRunEvents(
     }
     if (done) break;
   }
+}
+
+export function listConversations(tenantId: string): Promise<ConversationSummary[]> {
+  return request(`/conversations?tenant_id=${encodeURIComponent(tenantId)}`);
+}
+
+export function listTraces(
+  tenantId: string,
+  filters: { path?: string; errorOnly?: boolean; limit?: number } = {},
+): Promise<TraceSummary[]> {
+  const query = new URLSearchParams({ tenant_id: tenantId });
+  if (filters.path) query.set("path", filters.path);
+  if (filters.errorOnly) query.set("error_only", "true");
+  if (filters.limit) query.set("limit", String(filters.limit));
+  return request(`/traces?${query}`);
+}
+
+export function getTrace(tenantId: string, traceId: string): Promise<TraceDetail> {
+  return request(`/traces/${encodeURIComponent(traceId)}?tenant_id=${encodeURIComponent(tenantId)}`);
+}
+
+export function listNotifications(
+  tenantId: string,
+  filters: { ticketId?: string; status?: string; limit?: number } = {},
+): Promise<NotificationRecord[]> {
+  const query = new URLSearchParams({ tenant_id: tenantId });
+  if (filters.ticketId) query.set("ticket_id", filters.ticketId);
+  if (filters.status) query.set("status", filters.status);
+  if (filters.limit) query.set("limit", String(filters.limit));
+  return request(`/notifications?${query}`);
+}
+
+export function dispatchNotifications(tenantId: string): Promise<{ dispatched: number; sent: number; failed: number }> {
+  return request(`/notifications/dispatch?tenant_id=${encodeURIComponent(tenantId)}`, { method: "POST" });
+}
+
+export function retryNotification(tenantId: string, notificationId: string): Promise<NotificationRecord> {
+  return request(`/notifications/${encodeURIComponent(notificationId)}/retry?tenant_id=${encodeURIComponent(tenantId)}`, { method: "POST" });
+}
+
+export function searchKnowledge(payload: { query: string; limit?: number; as_of?: string }): Promise<KnowledgeSearchResponse> {
+  return request("/knowledge/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getWikiStatus(): Promise<WikiStatus> {
+  return request("/knowledge/wiki/status");
 }

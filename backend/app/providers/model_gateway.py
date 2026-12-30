@@ -2,11 +2,14 @@ import hashlib
 import json
 import math
 import re
+import time
 from collections.abc import Sequence
 from copy import deepcopy
 from typing import Any
 
 import httpx
+
+from app.observability.metrics import inc
 
 
 class ModelProviderError(Exception):
@@ -31,9 +34,20 @@ class MockModelProvider:
         self._responses = [deepcopy(response) for response in responses]
         self._dimensions = dimensions
         self.calls: list[dict[str, str]] = []
+        self.stats = {"chat_calls": 0, "chat_errors": 0, "embed_calls": 0,
+                      "prompt_tokens": 0, "completion_tokens": 0, "chat_latency_ms": 0.0}
+
+    def usage_info(self) -> dict[str, Any]:
+        return {
+            "provider": type(self).__name__,
+            "chat_model": "mock",
+            "embedding": f"mock-hash-{self._dimensions}",
+            **self.stats,
+        }
 
     def generate_json(self, *, system_prompt: str, user_prompt: str) -> dict[str, Any]:
         self.calls.append({"system_prompt": system_prompt, "user_prompt": user_prompt})
+        self.stats["chat_calls"] += 1
         if self._responses:
             return self._responses.pop(0)
         try:
@@ -62,27 +76,64 @@ class MockModelProvider:
         return {"diagnosis": outcome, "reply_draft": reply}
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        self.stats["embed_calls"] += 1
         return [_hash_embedding(text, self._dimensions) for text in texts]
 
 
 class OpenAICompatibleModelProvider:
+    """Chat + embedding client for OpenAI-compatible APIs.
+
+    Some providers (for example DeepSeek) only expose chat completions and not
+    embeddings. Setting ``local_embeddings=True`` keeps chat calls on the
+    remote API while embeddings use the same deterministic hash vectors as the
+    Mock provider, so the index stays comparable across runs.
+    """
+
     def __init__(
         self,
         *,
         base_url: str,
         api_key: str,
         chat_model: str,
-        embedding_model: str,
+        embedding_model: str = "",
         timeout_seconds: float = 30.0,
         client: httpx.Client | None = None,
+        local_embeddings: bool = False,
+        local_embedding_dimensions: int = 64,
+        max_retries: int = 0,
+        retry_backoff_seconds: float = 0.2,
     ):
+        if max_retries < 0:
+            raise ValueError("max_retries must be non-negative")
         if not base_url.strip() or not api_key.strip():
             raise ValueError("base URL and API key are required")
+        if not local_embeddings and not embedding_model.strip():
+            raise ValueError("embedding model name is required unless local embeddings are enabled")
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._chat_model = chat_model
         self._embedding_model = embedding_model
+        self._local_embeddings = local_embeddings
+        self._local_embedding_dimensions = local_embedding_dimensions
         self._client = client or httpx.Client(timeout=timeout_seconds)
+        self._max_retries = max_retries
+        self._retry_backoff_seconds = max(0.0, retry_backoff_seconds)
+        self.stats: dict[str, Any] = {
+            "chat_calls": 0, "chat_errors": 0, "embed_calls": 0, "retries": 0,
+            "prompt_tokens": 0, "completion_tokens": 0, "chat_latency_ms": 0.0,
+        }
+
+    def usage_info(self) -> dict[str, Any]:
+        return {
+            "provider": type(self).__name__,
+            "chat_model": self._chat_model,
+            "embedding": (
+                f"local-hash-{self._local_embedding_dimensions}" if self._local_embeddings
+                else self._embedding_model
+            ),
+            "base_url": self._base_url,
+            **self.stats,
+        }
 
     def generate_json(self, *, system_prompt: str, user_prompt: str) -> dict[str, Any]:
         payload = {
@@ -94,9 +145,23 @@ class OpenAICompatibleModelProvider:
             "response_format": {"type": "json_object"},
             "temperature": 0,
         }
-        response = self._post("chat/completions", payload)
+        self.stats["chat_calls"] += 1
+        started = time.perf_counter()
         try:
-            content = response.json()["choices"][0]["message"]["content"]
+            response = self._post("chat/completions", payload)
+            data = response.json()
+            usage = data.get("usage") or {}
+            self.stats["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
+            self.stats["completion_tokens"] += int(usage.get("completion_tokens") or 0)
+        except Exception:
+            self.stats["chat_errors"] += 1
+            raise
+        finally:
+            self.stats["chat_latency_ms"] = round(
+                float(self.stats["chat_latency_ms"]) + (time.perf_counter() - started) * 1000, 2
+            )
+        try:
+            content = data["choices"][0]["message"]["content"]
             result = content if isinstance(content, dict) else json.loads(content)
         except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
             raise InvalidModelResponse("chat response was not valid JSON content") from error
@@ -107,6 +172,9 @@ class OpenAICompatibleModelProvider:
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
             return []
+        self.stats["embed_calls"] += 1
+        if self._local_embeddings:
+            return [_hash_embedding(text, self._local_embedding_dimensions) for text in texts]
         response = self._post(
             "embeddings", {"model": self._embedding_model, "input": list(texts)}
         )
@@ -131,6 +199,21 @@ class OpenAICompatibleModelProvider:
         self._client.close()
 
     def _post(self, path: str, payload: dict[str, Any]) -> httpx.Response:
+        attempts = self._max_retries + 1
+        for attempt in range(attempts):
+            try:
+                return self._request_once(path, payload)
+            except ModelProviderError as error:
+                if not error.retryable or attempt == attempts - 1:
+                    raise
+                self.stats["retries"] += 1
+                inc("model_provider_retries_total", labels={"error": type(error).__name__})
+                delay = self._retry_backoff_seconds * (2 ** attempt)
+                if delay > 0:
+                    time.sleep(delay)
+        raise AssertionError("unreachable")
+
+    def _request_once(self, path: str, payload: dict[str, Any]) -> httpx.Response:
         try:
             response = self._client.post(
                 f"{self._base_url}/{path}",

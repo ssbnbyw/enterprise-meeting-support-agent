@@ -150,3 +150,19 @@ def test_ticket_routes_are_registered_in_api_schema() -> None:
     assert "/tickets/{ticket_id}" in schema["paths"]
     assert "/tickets/{ticket_id}/details" in schema["paths"]
     assert "/tickets/{ticket_id}/status" in schema["paths"]
+
+
+def test_ticket_list_and_schema_expose_meeting_number_and_subject() -> None:
+    from app.api.schemas.tickets import TicketRead
+
+    with make_test_session() as session:
+        seed_demo_data(session)
+        tickets = read_tickets(session, tenant_id="tenant-northstar", status=None, limit=100)
+        with_meeting = next(ticket for ticket in tickets if ticket.id == "ticket-transcript-disabled")
+        assert with_meeting.meeting_no == "846-210-375"
+        payload = TicketRead.model_validate(with_meeting).model_dump()
+        assert payload["meeting_no"] == "846-210-375"
+        assert payload["meeting_subject"]
+
+        orphan = next(ticket for ticket in tickets if ticket.id == "ticket-needs-info")
+        assert TicketRead.model_validate(orphan).meeting_no is None

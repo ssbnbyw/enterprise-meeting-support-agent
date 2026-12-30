@@ -21,7 +21,13 @@ class MessageRead(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     citations: list[dict]
+    meta: dict = Field(default_factory=dict)
     created_at: datetime
+
+    @field_validator("meta", mode="before")
+    @classmethod
+    def default_meta(cls, value: dict | None) -> dict:
+        return value or {}
 
 
 class ConversationRead(BaseModel):

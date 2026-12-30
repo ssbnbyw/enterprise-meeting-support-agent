@@ -18,10 +18,14 @@ def test_knowledge_document_list_reports_source_version_and_chunk_count() -> Non
     with Session(engine) as session:
         ingest_documents(session, PUBLIC_RULE_SUMMARIES, MockModelProvider())
         items = list_documents(session)
-        assert len(items) == len(PUBLIC_RULE_SUMMARIES)
+        assert len(items) == len(PUBLIC_RULE_SUMMARIES) == 64
         assert all(item["source_url"] and item["source_version"] for item in items)
-        assert all(item["chunk_count"] > 0 and item["is_active"] for item in items)
-        assert list_documents(session, active=False) == []
+        assert all(item["chunk_count"] > 0 for item in items)
+        assert sum(1 for item in items if item["is_active"]) == 62
+        assert list_documents(session, active=False)
+        assert {item["id"] for item in list_documents(session, active=False)} == {
+            "recording-share-permission-legacy", "trial-storage-policy-2025"
+        }
     engine.dispose()
 
 

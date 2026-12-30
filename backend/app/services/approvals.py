@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.models import ApprovalRequest, AuditEvent, RecordingAsset, Ticket
 from app.policies.recording_access import AccessOutcome, evaluate_recording_access
 from app.services.tickets import TicketNotFound, update_ticket_status
+from app.observability.tracing import get_trace_id
 
 
 class ApprovalConflict(Exception):
@@ -90,6 +91,7 @@ def create_access_request(
             target_type="recording_asset",
             target_id=recording_asset_id,
             outcome="pending",
+            trace_id=get_trace_id(),
             details={"approval_request_id": request.id, "idempotency_key": idempotency_key},
         )
     )
@@ -172,6 +174,7 @@ def decide_access_request(
             target_id=request.id,
             actor_member_id=actor_member_id,
             outcome=request.status,
+            trace_id=get_trace_id(),
             details={"decision": decision, "note": note},
         )
     )
@@ -185,6 +188,7 @@ def decide_access_request(
                 target_id=request.recording_asset_id,
                 actor_member_id=actor_member_id,
                 outcome="success",
+                trace_id=get_trace_id(),
                 details={"applicant_member_id": applicant_id},
             )
         )

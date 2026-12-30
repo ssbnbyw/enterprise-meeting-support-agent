@@ -205,7 +205,7 @@ def test_model_exception_returns_sanitized_error_event(tmp_path: Path) -> None:
         )
 
     error = _event_payload(events, "error")
-    assert error == {"code": "workflow_execution_failed"}
+    assert error["code"] == "workflow_execution_failed" and error.get("trace_id")
     assert all("sensitive provider response" not in event for event in events)
     assert persisted_status == ["failed"]
     engine.dispose()

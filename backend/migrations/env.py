@@ -12,7 +12,9 @@ from app.db.base import Base
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 config = context.config
 database_url = os.getenv("DATABASE_URL")
-if database_url:
+# 仅当调用方没有显式指定非默认 sqlalchemy.url 时，才用 .env 的 DATABASE_URL 覆盖；
+# 这样测试传入临时库地址时不会被本地 backend/.env 劫持。
+if database_url and config.get_main_option("sqlalchemy.url") in (None, "", "sqlite:///./dev.db"):
     config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 if config.config_file_name is not None:

@@ -3,7 +3,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Meeting, MeetingParticipant, Member, RecordingAsset, Tenant, Ticket
+from app.models import AppUser, Meeting, MeetingParticipant, Member, RecordingAsset, Tenant, Ticket
+from app.services.auth import ROLE_ADMIN, ROLE_APPLICANT, ROLE_KNOWLEDGE_ADMIN, ROLE_SUPPORT, new_demo_user
 
 
 DEMO_TENANT_ID = "tenant-northstar"
@@ -12,6 +13,7 @@ DEMO_TENANT_ID = "tenant-northstar"
 def seed_demo_data(session: Session) -> dict[str, int]:
     """Insert a fixed, synthetic meeting-support dataset once per database."""
     if session.get(Tenant, DEMO_TENANT_ID) is not None:
+        _ensure_demo_users(session)
         return _counts(session)
 
     now = datetime.now(timezone.utc)
@@ -164,7 +166,72 @@ def seed_demo_data(session: Session) -> dict[str, int]:
 
     session.add_all([alpha, beta, *members, meeting, *assets, *participants, *tickets])
     session.flush()
+    _ensure_demo_users(session)
     return _counts(session)
+
+
+DEMO_USERS: tuple[dict, ...] = (
+    {
+        "user_id": "user-applicant",
+        "tenant_id": DEMO_TENANT_ID,
+        "email": "kai@northstar.example",
+        "display_name": "Kai Zhang（申请人）",
+        "role": ROLE_APPLICANT,
+        "member_id": "member-applicant",
+    },
+    {
+        "user_id": "user-support",
+        "tenant_id": DEMO_TENANT_ID,
+        "email": "support@northstar.example",
+        "display_name": "Li Wei（支持处理员）",
+        "role": ROLE_SUPPORT,
+        "member_id": None,
+    },
+    {
+        "user_id": "user-creator",
+        "tenant_id": DEMO_TENANT_ID,
+        "email": "creator@northstar.example",
+        "display_name": "Mina Chen（录制创建者 / 支持）",
+        "role": ROLE_SUPPORT,
+        "member_id": "member-creator",
+    },
+    {
+        "user_id": "user-kb-admin",
+        "tenant_id": DEMO_TENANT_ID,
+        "email": "kb@northstar.example",
+        "display_name": "Qiao Yu（知识管理员）",
+        "role": ROLE_KNOWLEDGE_ADMIN,
+        "member_id": None,
+    },
+    {
+        "user_id": "user-admin",
+        "tenant_id": DEMO_TENANT_ID,
+        "email": "admin@northstar.example",
+        "display_name": "Rui Lin（管理员）",
+        "role": ROLE_ADMIN,
+        "member_id": "member-admin",
+    },
+    {
+        "user_id": "user-lakeside-applicant",
+        "tenant_id": "tenant-lakeside",
+        "email": "sam@lakeside.example",
+        "display_name": "Sam Lee（外部申请人）",
+        "role": ROLE_APPLICANT,
+        "member_id": "member-outsider",
+    },
+)
+
+
+def _ensure_demo_users(session: Session) -> None:
+    existing_emails = set(session.scalars(select(AppUser.email)).all())
+    created: list[AppUser] = []
+    for spec in DEMO_USERS:
+        if spec["email"] in existing_emails:
+            continue
+        created.append(new_demo_user(**spec))
+    if created:
+        session.add_all(created)
+        session.flush()
 
 
 def _counts(session: Session) -> dict[str, int]:
@@ -174,4 +241,5 @@ def _counts(session: Session) -> dict[str, int]:
         "meetings": session.scalar(select(func.count()).select_from(Meeting)) or 0,
         "recording_assets": session.scalar(select(func.count()).select_from(RecordingAsset)) or 0,
         "tickets": session.scalar(select(func.count()).select_from(Ticket)) or 0,
+        "app_users": session.scalar(select(func.count()).select_from(AppUser)) or 0,
     }

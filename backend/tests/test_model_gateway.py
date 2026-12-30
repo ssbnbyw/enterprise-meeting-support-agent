@@ -128,3 +128,46 @@ def test_model_settings_default_to_mock_and_validate_api_configuration() -> None
     with pytest.raises(ValueError, match="model names are required"):
         build_model_provider(ModelSettings(provider="openai_compatible"))
 
+
+def test_local_embedding_fallback_allows_chat_only_providers_and_keeps_hash_vectors() -> None:
+    provider = build_model_provider(ModelSettings(
+        provider="openai_compatible",
+        base_url="https://api.deepseek.com",
+        api_key="test-key",
+        chat_model="deepseek-chat",
+        embedding_provider="local",
+    ))
+    assert isinstance(provider, OpenAICompatibleModelProvider)
+    vectors = provider.embed(["云录制分享"])
+    assert len(vectors) == 1 and len(vectors[0]) == 64
+    assert provider.embed(["云录制分享"]) == vectors
+    usage = provider.usage_info()
+    assert usage["embedding"] == "local-hash-64"
+    assert usage["embed_calls"] == 2
+    provider.close()
+
+
+def test_chat_only_base_url_uses_root_chat_completions_and_tracks_usage() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/chat/completions"
+        assert request.headers["authorization"] == "Bearer deepseek-key"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"answered":true,"answer":"ok [1]","used_chunk_ids":[1]}'}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 5},
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = OpenAICompatibleModelProvider(
+        base_url="https://api.deepseek.com", api_key="deepseek-key", chat_model="deepseek-chat",
+        local_embeddings=True, client=client,
+    )
+    result = provider.generate_json(system_prompt="system", user_prompt="user")
+    assert result["answered"] is True
+    usage = provider.usage_info()
+    assert usage["chat_calls"] == 1 and usage["prompt_tokens"] == 12 and usage["completion_tokens"] == 5
+    assert usage["chat_errors"] == 0 and usage["chat_latency_ms"] >= 0
+    provider.close()
+

@@ -95,7 +95,8 @@ def test_message_sse_returns_sanitized_error_for_missing_conversation() -> None:
         async def collect() -> list[str]:
             return [frame async for frame in response.body_iterator]
         frames = anyio.run(collect)
-        assert frames[-1].startswith("event: error\ndata: {\"code\": \"conversation_http_404\"}")
+        assert frames[-1].startswith("event: error\ndata: {")
+        assert "conversation_http_404" in frames[-1] and "trace_id" in frames[-1]
 
 
 def test_out_of_scope_question_is_explicitly_declined() -> None:

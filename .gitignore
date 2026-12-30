@@ -13,3 +13,9 @@ backend/dev.db
 *.sqlite-shm
 *.sqlite-wal
 
+
+backend/.pytest-tmp/
+
+.workbuddy/
+.vscode/
+backend/run_id.txt

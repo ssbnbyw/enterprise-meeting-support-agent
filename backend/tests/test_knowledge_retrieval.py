@@ -53,7 +53,8 @@ def test_public_rule_corpus_is_ingested_idempotently_with_citations() -> None:
         assert results
         assert results[0].citation.document_id == "same-company-access-request"
         assert results[0].citation.source_url.startswith("https://meeting.tencent.com/")
-        assert results[0].citation.source_version == "public-rules-2026-12-30"
+        assert results[0].citation.source_version == "2026.12"
+        assert results[0].citation.section
 
 
 def test_retrieval_returns_transcript_rule_for_transcript_question() -> None:
