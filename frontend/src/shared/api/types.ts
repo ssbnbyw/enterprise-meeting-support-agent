@@ -355,3 +355,12 @@ export interface WikiStatus {
   types: string[];
   issues: Array<{ level: string; page: string; rule: string; message: string }>;
 }
+
+
+export interface TenantMember {
+  id: string;
+  tenant_id: string;
+  display_name: string;
+  email: string;
+  role: string;
+}

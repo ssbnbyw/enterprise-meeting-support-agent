@@ -15,6 +15,7 @@ from app.api.approvals import router as approvals_router
 from app.api.audit import router as audit_router
 from app.api.conversations import router as conversations_router
 from app.api.knowledge import router as knowledge_router
+from app.api.members import router as members_router
 from app.api.notifications import router as notifications_router
 from app.api.feedback import router as feedback_router
 from app.api.evaluations import router as evaluations_router
@@ -278,6 +279,7 @@ def create_app(
     application.include_router(tickets_router)
     application.include_router(traces_router)
     application.include_router(notifications_router)
+    application.include_router(members_router)
     application.include_router(audit_router)
     application.include_router(approvals_router)
     application.include_router(runs_router)

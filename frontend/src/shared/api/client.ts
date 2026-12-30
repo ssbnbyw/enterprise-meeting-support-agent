@@ -1,4 +1,4 @@
-import type { AuditEvent, AuthUser, Conversation, ConversationSummary, EvaluationRun, KnowledgeDocument, KnowledgeDocumentImport, KnowledgeGap, KnowledgeSearchResponse, LoginResult, NotificationRecord, PublicTicket, RunCompleted, RunEvent, RunInterrupt, RunResumeInput, Ticket, TicketDraft, TicketReply, TicketStats, TicketStatus, TraceDetail, TraceSummary, WikiStatus } from "./types";
+import type { AuditEvent, AuthUser, Conversation, ConversationSummary, EvaluationRun, KnowledgeDocument, KnowledgeDocumentImport, KnowledgeGap, KnowledgeSearchResponse, LoginResult, NotificationRecord, PublicTicket, RunCompleted, RunEvent, RunInterrupt, RunResumeInput, TenantMember, Ticket, TicketDraft, TicketReply, TicketStats, TicketStatus, TraceDetail, TraceSummary, WikiStatus } from "./types";
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 const TOKEN_KEY = "meeting-support-auth-token";
@@ -436,4 +436,9 @@ export function searchKnowledge(payload: { query: string; limit?: number; as_of?
 
 export function getWikiStatus(): Promise<WikiStatus> {
   return request("/knowledge/wiki/status");
+}
+
+
+export function listMembers(tenantId: string): Promise<TenantMember[]> {
+  return request(`/members?tenant_id=${encodeURIComponent(tenantId)}`);
 }

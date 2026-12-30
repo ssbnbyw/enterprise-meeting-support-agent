@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import app.models  # noqa: F401
 from fastapi import HTTPException
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -255,11 +257,12 @@ def test_authenticated_support_without_member_can_submit_information(tmp_path: P
             authenticated=True,
         )
         with acting_as(support_identity), Session(engine) as session:
+            # Support can enter a display name; backend resolves it to the canonical member id.
             response = resume_diagnosis(
                 run_id,
                 RunResumeInput(
                     action="information",
-                    answers={"applicant_member_id": "member-applicant", "meeting_no": "846-210-375"},
+                    answers={"applicant_member_id": "Kai Zhang", "meeting_no": "846-210-375"},
                 ),
                 request,
                 tenant_id="tenant-northstar",
@@ -268,4 +271,37 @@ def test_authenticated_support_without_member_can_submit_information(tmp_path: P
             )
             assert response.media_type == "text/event-stream"
             assert session.get(AgentRun, run_id).status == "running"
+            assert session.get(Ticket, "ticket-needs-info").applicant_member_id == "member-applicant"
+            with pytest.raises(HTTPException) as invalid:
+                resume_diagnosis(
+                    run_id,
+                    RunResumeInput(
+                        action="information",
+                        answers={"applicant_member_id": "不存在的用户"},
+                    ),
+                    request,
+                    tenant_id="tenant-northstar",
+                    actor_member_id=None,
+                    session=session,
+                )
+            assert invalid.value.status_code == 422
+            assert "申请人不存在" in str(invalid.value.detail)
+    engine.dispose()
+
+
+def test_resolve_member_reference_accepts_id_name_email_and_app_user() -> None:
+    from app.db.base import Base
+    from app.db.session import make_engine as make_engine_local
+    from app.services.members import resolve_member_reference
+
+    engine = make_engine_local("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        seed_demo_data(session)
+        for value in ("member-applicant", " member-applicant ", "Kai Zhang", "kai@northstar.example", "user-applicant"):
+            member = resolve_member_reference(session, value)
+            assert member is not None and member.id == "member-applicant", value
+        outsider = resolve_member_reference(session, "Sam Lee")
+        assert outsider is not None and outsider.id == "member-outsider"
+        assert resolve_member_reference(session, "不存在") is None
     engine.dispose()

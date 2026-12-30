@@ -3,10 +3,11 @@ import {
   ApiError,
   diagnoseTicket,
   getTicket,
+  listMembers,
   resumeAgentRun,
   updateTicketStatus,
 } from "../../shared/api/client";
-import type { RunCompleted, RunEvent, RunInterrupt, Ticket } from "../../shared/api/types";
+import type { RunCompleted, RunEvent, RunInterrupt, TenantMember, Ticket } from "../../shared/api/types";
 
 const fieldLabels: Record<string, string> = {
   applicant_member_id: "申请人",
@@ -16,7 +17,7 @@ const fieldLabels: Record<string, string> = {
 };
 
 const fieldHelp: Record<string, string> = {
-  applicant_member_id: "演示账号可填 member-applicant；外部成员场景可填 member-outsider。",
+  applicant_member_id: "可填成员 ID、姓名或邮箱，例如 member-applicant / Kai Zhang / kai@northstar.example；外部成员场景可填 member-outsider。",
   meeting_no: "演示会议号：846-210-375。",
   recording_asset_id: "仅当同一会议存在多个同类型资源时需要填写。",
 };
@@ -73,6 +74,11 @@ export function AgentRunPanel({ tenantId, ticket, onTicketUpdated }: AgentRunPan
   const [actorId, setActorId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [members, setMembers] = useState<TenantMember[]>([]);
+
+  useEffect(() => {
+    listMembers(tenantId).then(setMembers).catch(() => setMembers([]));
+  }, [tenantId]);
 
   useEffect(() => {
     setRunId(null);
@@ -208,6 +214,23 @@ export function AgentRunPanel({ tenantId, ticket, onTicketUpdated }: AgentRunPan
                   <option value="cloud_recording">云录制</option>
                   <option value="transcript">会议转写</option>
                 </select>
+              ) : field === "applicant_member_id" ? (
+                <>
+                  <input
+                    required
+                    autoComplete="off"
+                    list="applicant-member-options"
+                    placeholder="member-applicant 或 Kai Zhang"
+                    value={answers[field] ?? ""}
+                    onChange={(event) => setAnswers((current) => ({ ...current, [field]: event.target.value }))}
+                  />
+                  <datalist id="applicant-member-options">
+                    {members.map((member) => (
+                      <option key={member.id} value={member.id}>{member.display_name} · {member.email} · {member.role}</option>
+                    ))}
+                    <option value="member-outsider">Sam Lee · sam@lakeside.example · 外部成员示例</option>
+                  </datalist>
+                </>
               ) : (
                 <input
                   required

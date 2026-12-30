@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_session
 from app.api.schemas.runs import RunResumeInput
-from app.models import AgentRun, ApprovalRequest, Meeting, Ticket
+from app.models import AgentRun, AppUser, ApprovalRequest, Meeting, Member, Ticket
 from app.services.approvals import (
     ApprovalConflict,
     ApprovalForbidden,
@@ -20,6 +20,7 @@ from app.services.approvals import (
 )
 from app.services.auth import ROLE_SUPPORT
 from app.services.identity import get_current_identity, require_support_or_admin
+from app.services.members import resolve_member_reference
 from app.services.tickets import (
     ALLOWED_STATUS_TRANSITIONS,
     InvalidTicketReference,
@@ -144,6 +145,12 @@ def start_diagnosis(
         raise HTTPException(status_code=503, detail="workflow runtime is not ready")
 
     thread_id = str(uuid4())
+    applicant_member_id = ticket.applicant_member_id
+    if not applicant_member_id and ticket.applicant_user_id:
+        applicant_user = session.get(AppUser, ticket.applicant_user_id)
+        if applicant_user is not None and applicant_user.member_id:
+            applicant_member_id = applicant_user.member_id
+            ticket.applicant_member_id = applicant_member_id
     agent_run = AgentRun(ticket_id=ticket.id, thread_id=thread_id, status="running")
     session.add(agent_run)
     session.commit()
@@ -151,7 +158,7 @@ def start_diagnosis(
     initial_state = {
         "ticket_id": ticket.id,
         "tenant_id": tenant_id,
-        "applicant_member_id": ticket.applicant_member_id,
+        "applicant_member_id": applicant_member_id,
         "recording_asset_id": ticket.recording_asset_id,
         "description": ticket.description,
         "status": "running",
@@ -208,11 +215,26 @@ def resume_diagnosis(
         if not body.answers or set(body.answers) - required:
             raise HTTPException(status_code=422, detail="answers must match requested fields")
         changes: dict[str, str | None] = {}
-        if "applicant_member_id" in body.answers:
-            changes["applicant_member_id"] = body.answers["applicant_member_id"]
-        if "recording_asset_id" in body.answers:
-            changes["recording_asset_id"] = body.answers["recording_asset_id"]
-        if meeting_no := body.answers.get("meeting_no"):
+        canonical_answers = {key: value.strip() for key, value in body.answers.items() if isinstance(value, str)}
+        if "applicant_member_id" in canonical_answers:
+            raw_applicant = canonical_answers["applicant_member_id"]
+            member = resolve_member_reference(session, raw_applicant)
+            if member is None and raw_applicant.lower() in {"我", "本人", "申请人", "applicant", "me", "self"}:
+                ticket = session.get(Ticket, agent_run.ticket_id)
+                if ticket is not None and ticket.applicant_user_id:
+                    applicant_user = session.get(AppUser, ticket.applicant_user_id)
+                    if applicant_user is not None and applicant_user.member_id:
+                        member = session.get(Member, applicant_user.member_id)
+            if member is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="申请人不存在：请填写有效的成员 ID、姓名或邮箱（演示可用 member-applicant / Kai Zhang / kai@northstar.example）",
+                )
+            canonical_answers["applicant_member_id"] = member.id
+            changes["applicant_member_id"] = member.id
+        if "recording_asset_id" in canonical_answers:
+            changes["recording_asset_id"] = canonical_answers["recording_asset_id"]
+        if meeting_no := canonical_answers.get("meeting_no"):
             meeting = session.scalar(
                 select(Meeting).where(
                     Meeting.tenant_id == tenant_id,
@@ -220,7 +242,7 @@ def resume_diagnosis(
                 )
             )
             if meeting is None:
-                raise HTTPException(status_code=422, detail="meeting number was not found")
+                raise HTTPException(status_code=422, detail="会议号未在当前租户找到，请填写例如 846-210-375")
             changes["meeting_id"] = meeting.id
         try:
             update_ticket_details(
@@ -231,7 +253,7 @@ def resume_diagnosis(
             )
         except InvalidTicketReference as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        resume_value: dict[str, Any] = body.answers
+        resume_value: dict[str, Any] = canonical_answers
     else:
         if interrupt_value.get("kind") != "recording_access_approval":
             raise HTTPException(status_code=409, detail="run is not waiting for approval")
