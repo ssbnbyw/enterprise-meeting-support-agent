@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_session
 from app.api.schemas.runs import RunResumeInput
 from app.models import AgentRun, AppUser, ApprovalRequest, Meeting, Member, Ticket
+from app.observability.trace_store import enqueue_trace
+from app.observability.tracing import span
 from app.services.approvals import (
     ApprovalConflict,
     ApprovalForbidden,
@@ -82,26 +84,55 @@ def run_event_stream(
     thread_id: str,
     on_finished: Callable[[str], None] | None = None,
     trace_id: str | None = None,
+    *,
+    trace_path: str | None = None,
+    trace_route: str | None = None,
+    tenant_id: str | None = None,
+    user_id: str | None = None,
 ) -> Iterator[str]:
-    from app.observability.tracing import get_trace_id, log_trace, record_error, start_trace
+    from app.observability.tracing import (
+        get_trace_id, log_trace, record_error, set_trace_context, start_trace,
+    )
     trace_id = trace_id or get_trace_id()
-    trace = start_trace(trace_id)
+    trace = start_trace(trace_id, method="POST", path=trace_path or "/agent-runs/stream")
+    if tenant_id or user_id:
+        set_trace_context(tenant_id=tenant_id, user_id=user_id)
     config = {"configurable": {"thread_id": thread_id}}
     final_status = "failed"
     interrupt_status = "waiting_for_input"
+    workflow_error: str | None = None
     try:
-        for update in graph.stream(initial_state, config, stream_mode="updates"):
-            for node, values in update.items():
-                if node == "__interrupt__":
-                    for item in values:
-                        if item.value.get("kind") == "recording_access_approval":
-                            interrupt_status = "waiting_for_approval"
-                        yield encode_sse("interrupt", item.value)
-                else:
-                    yield encode_sse("step", {"node": node, "status": values.get("status")})
-        snapshot = graph.get_state(config)
-        state = snapshot.values
-        final_status = interrupt_status if snapshot.next else state.get("status", "completed")
+        with span("workflow.stream", thread_id=thread_id) as stream_span:
+            for update in graph.stream(initial_state, config, stream_mode="updates"):
+                for node, values in update.items():
+                    if node == "__interrupt__":
+                        for item in values:
+                            interrupt_value = item.value if isinstance(item.value, dict) else {}
+                            if interrupt_value.get("kind") == "recording_access_approval":
+                                interrupt_status = "waiting_for_approval"
+                            stream_span["interrupt_kind"] = interrupt_value.get("kind")
+                            if interrupt_value.get("missing_fields"):
+                                stream_span["missing_fields"] = interrupt_value.get("missing_fields")
+                            trace["spans"].append({
+                                "span": "workflow.interrupt", "duration_ms": 0.0,
+                                "kind": interrupt_value.get("kind"),
+                                "missing_fields": interrupt_value.get("missing_fields"),
+                                "eligible_approver_ids": interrupt_value.get("eligible_approver_ids"),
+                            })
+                            yield encode_sse("interrupt", item.value)
+                    else:
+                        node_status = values.get("status") if isinstance(values, dict) else None
+                        trace["spans"].append({
+                            "span": f"workflow.{node}", "duration_ms": 0.0,
+                            "status": node_status, "observed_step": True,
+                        })
+                        yield encode_sse("step", {"node": node, "status": node_status})
+            snapshot = graph.get_state(config)
+            state = snapshot.values
+            final_status = interrupt_status if snapshot.next else state.get("status", "completed")
+            stream_span["final_status"] = final_status
+            stream_span["interrupted"] = bool(snapshot.next)
+            stream_span["diagnosis"] = state.get("diagnosis")
         yield encode_sse(
             "completed",
             {
@@ -115,10 +146,17 @@ def run_event_stream(
             },
         )
     except Exception as error:
+        workflow_error = type(error).__name__
         record_error(error, stage="workflow")
         yield encode_sse("error", {"code": "workflow_execution_failed", "trace_id": trace["trace_id"]})
     finally:
-        log_trace(trace, method="POST", path="/agent-runs/stream", status=200, stream_status=final_status)
+        payload = log_trace(trace, method="POST", path=trace_path or "/agent-runs/stream",
+                            status=200, stream_status=final_status)
+        if trace_path is not None and payload is not None:
+            enqueue_trace(
+                trace, method="POST", path=trace_path, route=trace_route or trace_path,
+                status_code=200, error=workflow_error,
+            )
         if on_finished is not None:
             on_finished(final_status)
 
@@ -166,9 +204,16 @@ def start_diagnosis(
     def persist_status(final_status: str) -> None:
         persist_run_status(request.app.state.session_factory, run_id, ticket.id, final_status)
 
+    identity = get_current_identity()
     return StreamingResponse(
-        run_event_stream(graph, initial_state, thread_id, persist_status,
-                         getattr(getattr(request, "state", None), "trace_id", None)),
+        run_event_stream(
+            graph, initial_state, thread_id, persist_status,
+            getattr(getattr(request, "state", None), "trace_id", None),
+            trace_path=f"/tickets/{ticket.id}/diagnose",
+            trace_route="/tickets/{ticket_id}/diagnose",
+            tenant_id=tenant_id,
+            user_id=identity.user_id if identity.authenticated else None,
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Agent-Run-Id": run_id},
     )
@@ -304,8 +349,14 @@ def resume_diagnosis(
     agent_run.status = "running"
     session.commit()
     return StreamingResponse(
-        run_event_stream(graph, Command(resume=resume_value), agent_run.thread_id, persist_status,
-                         getattr(getattr(request, "state", None), "trace_id", None)),
+        run_event_stream(
+            graph, Command(resume=resume_value), agent_run.thread_id, persist_status,
+            getattr(getattr(request, "state", None), "trace_id", None),
+            trace_path=f"/agent-runs/{run_id}/resume",
+            trace_route="/agent-runs/{run_id}/resume",
+            tenant_id=tenant_id,
+            user_id=identity.user_id if identity.authenticated else None,
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Agent-Run-Id": run_id},
     )

@@ -147,6 +147,13 @@ def create_app(
     def _is_public(path: str) -> bool:
         return path in public_exact or path.startswith("/public/")
 
+    def _is_stream_managed_path(path: str) -> bool:
+        return (
+            path.endswith("/messages/stream")
+            or (path.startswith("/tickets/") and path.endswith("/diagnose"))
+            or (path.startswith("/agent-runs/") and path.endswith("/resume"))
+        )
+
     @application.middleware("http")
     async def platform_middleware(request: Request, call_next):
         started = time.perf_counter()
@@ -187,7 +194,7 @@ def create_app(
             inc("http_requests_total", labels={"method": request.method, "path": route_path, "status": str(resolved_status)})
             observe("http_request_duration_seconds", time.perf_counter() - started,
                     labels={"method": request.method, "path": route_path})
-            if not path.endswith("/messages/stream"):
+            if not _is_stream_managed_path(path):
                 log_trace(trace, method=request.method, path=trace_path, status=resolved_status, error=error)
                 if path not in no_persist_paths and request.method != "OPTIONS":
                     enqueue_trace(

@@ -84,7 +84,7 @@ def get_trace_id() -> str | None:
 
 
 @contextmanager
-def span(name: str, **fields: Any) -> Iterator[dict[str, Any]]:
+def span(name: str, *, record_errors: bool = True, **fields: Any) -> Iterator[dict[str, Any]]:
     trace = _TRACE.get()
     entry: dict[str, Any] = {"span": name, "duration_ms": 0.0, **fields}
     if trace is not None:
@@ -93,8 +93,9 @@ def span(name: str, **fields: Any) -> Iterator[dict[str, Any]]:
     try:
         yield entry
     except Exception as error:
-        entry["error"] = type(error).__name__
-        record_error(error, stage=name, **fields)
+        if record_errors:
+            entry["error"] = type(error).__name__
+            record_error(error, stage=name, **fields)
         raise
     finally:
         entry["duration_ms"] = round((time.perf_counter() - started) * 1000, 2)

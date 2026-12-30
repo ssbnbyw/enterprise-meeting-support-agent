@@ -157,3 +157,53 @@ def test_trace_endpoints_require_support_or_admin_in_authenticated_mode(tmp_path
             assert cross.status_code == 403
     finally:
         application.state.engine.dispose()
+
+
+def test_diagnosis_and_resume_streams_persist_workflow_spans(tmp_path: Path) -> None:
+    from app.db.base import Base
+    from app.services.demo_seed import seed_demo_data
+
+    application = create_app(
+        f"sqlite+pysqlite:///{tmp_path / 'workflow-trace.sqlite'}",
+        model_provider=MockModelProvider(),
+        checkpoint_db_path=str(tmp_path / "workflow-trace-checkpoints.sqlite"),
+    )
+    try:
+        Base.metadata.create_all(application.state.engine)
+        with application.state.session_factory() as session:
+            seed_demo_data(session)
+            session.commit()
+        with TestClient(application) as client:
+            started = client.post(
+                "/tickets/ticket-needs-info/diagnose?tenant_id=tenant-northstar",
+                headers={"X-Request-Id": "trace-diagnose-0001"},
+            )
+            assert started.status_code == 200
+            assert "event: interrupt" in started.text
+            detail = client.get("/traces/trace-diagnose-0001?tenant_id=tenant-northstar")
+            assert detail.status_code == 200, detail.text
+            spans = {item["span"] for item in detail.json()["spans"]}
+            assert {"workflow.stream", "workflow.load_context", "workflow.interrupt"}.issubset(spans)
+            stream_span = next(item for item in detail.json()["spans"] if item["span"] == "workflow.stream")
+            assert stream_span["interrupted"] is True and stream_span["interrupt_kind"] == "request_information"
+            assert "applicant_member_id" in stream_span["missing_fields"]
+            assert detail.json()["path"] == "/tickets/ticket-needs-info/diagnose"
+            assert detail.json()["route"] == "/tickets/{ticket_id}/diagnose"
+            run_id = started.headers.get("X-Agent-Run-Id")
+
+            resumed = client.post(
+                f"/agent-runs/{run_id}/resume?tenant_id=tenant-northstar",
+                headers={"X-Request-Id": "trace-resume-0001", "Content-Type": "application/json"},
+                json={"action": "information", "answers": {
+                    "applicant_member_id": "member-applicant", "meeting_no": "846-210-375",
+                }},
+            )
+            assert resumed.status_code == 200
+            resumed_detail = client.get("/traces/trace-resume-0001?tenant_id=tenant-northstar")
+            assert resumed_detail.status_code == 200, resumed_detail.text
+            resumed_spans = {item["span"] for item in resumed_detail.json()["spans"]}
+            assert {"workflow.stream", "workflow.request_missing_info", "workflow.load_context",
+                    "workflow.interrupt"}.issubset(resumed_spans)
+            assert resumed_detail.json()["route"] == "/agent-runs/{run_id}/resume"
+    finally:
+        application.state.engine.dispose()
