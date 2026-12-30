@@ -254,6 +254,7 @@ export interface RunCompleted {
   next_action?: string;
   evidence: RunEvidence[];
   interrupted: boolean;
+  trace_id?: string;
 }
 
 export type RunEvent =

@@ -394,10 +394,12 @@ export function listConversations(tenantId: string): Promise<ConversationSummary
 
 export function listTraces(
   tenantId: string,
-  filters: { path?: string; errorOnly?: boolean; limit?: number } = {},
+  filters: { path?: string; q?: string; withSpans?: boolean; errorOnly?: boolean; limit?: number } = {},
 ): Promise<TraceSummary[]> {
   const query = new URLSearchParams({ tenant_id: tenantId });
   if (filters.path) query.set("path", filters.path);
+  if (filters.q) query.set("q", filters.q);
+  if (filters.withSpans) query.set("with_spans", "true");
   if (filters.errorOnly) query.set("error_only", "true");
   if (filters.limit) query.set("limit", String(filters.limit));
   return request(`/traces?${query}`);

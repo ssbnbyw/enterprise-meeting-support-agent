@@ -1,7 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_session
@@ -34,7 +34,11 @@ def list_traces(
     session: SessionDependency,
     tenant_id: Annotated[str, Query(min_length=1)],
     path: Annotated[str | None, Query(max_length=200)] = None,
+    q: Annotated[str | None, Query(max_length=120)] = None,
+    ticket_id: Annotated[str | None, Query(max_length=120)] = None,
+    method: Annotated[str | None, Query(max_length=8)] = None,
     status_code: Annotated[int | None, Query(ge=100, le=599)] = None,
+    with_spans: bool = False,
     error_only: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[dict]:
@@ -43,14 +47,30 @@ def list_traces(
     statement = select(TraceRecord).where(TraceRecord.tenant_id == tenant_id)
     if path:
         statement = statement.where(TraceRecord.path.contains(path))
+    if ticket_id:
+        statement = statement.where(TraceRecord.path.contains(ticket_id))
+    if q:
+        needle = q.strip()
+        statement = statement.where(or_(
+            TraceRecord.path.contains(needle),
+            TraceRecord.trace_id == needle,
+            TraceRecord.route.contains(needle),
+        ))
+    if method:
+        statement = statement.where(TraceRecord.method == method.upper())
     if status_code is not None:
         statement = statement.where(TraceRecord.status_code == status_code)
-    records = session.scalars(
-        statement.order_by(TraceRecord.created_at.desc(), TraceRecord.trace_id.desc()).limit(limit * 2 if error_only else limit)
-    ).all()
+    # Filter spans/errors in Python over a bounded recent window so the filter
+    # works identically on SQLite and PostgreSQL.
+    fetch_limit = 1000 if (with_spans or error_only) else limit
+    records = list(session.scalars(
+        statement.order_by(TraceRecord.created_at.desc(), TraceRecord.trace_id.desc()).limit(fetch_limit)
+    ))
+    if with_spans:
+        records = [record for record in records if record.spans]
     if error_only:
-        records = [record for record in records if record.errors or record.status_code >= 400][:limit]
-    return [_summarize(record) for record in records]
+        records = [record for record in records if record.errors or record.status_code >= 400]
+    return [_summarize(record) for record in records[:limit]]
 
 
 @router.get("/{trace_id}")

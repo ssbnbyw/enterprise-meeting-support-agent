@@ -82,6 +82,12 @@ def test_trace_is_persisted_with_spans_and_queryable_with_audit_link(tmp_path: P
             assert listed.status_code == 200
             rows = listed.json()
             target = next(item for item in rows if item["trace_id"] == "trace-answer-0001")
+            only_spans = client.get("/traces?tenant_id=tenant-northstar&with_spans=true")
+            assert only_spans.status_code == 200
+            assert any(item["trace_id"] == "trace-answer-0001" for item in only_spans.json())
+            assert all(item["span_count"] > 0 for item in only_spans.json())
+            by_id = client.get("/traces?tenant_id=tenant-northstar&q=trace-answer-0001")
+            assert [item["trace_id"] for item in by_id.json()] == ["trace-answer-0001"]
             assert target["status_code"] == 200
             assert target["tenant_id"] == "tenant-northstar"
             assert target["span_count"] >= 5
@@ -101,6 +107,15 @@ def test_trace_is_persisted_with_spans_and_queryable_with_audit_link(tmp_path: P
             ticket_id = confirm.json()["ticket"]["id"]
             confirm_trace = client.get("/traces/trace-confirm-0001?tenant_id=tenant-northstar").json()
             assert "ticket.create" in {span["span"] for span in confirm_trace["spans"]}
+            status_change = client.patch(
+                f"/tickets/{ticket_id}/status?tenant_id=tenant-northstar",
+                headers={"X-Request-Id": "trace-status-0001"},
+                json={"status": "in_progress"},
+            )
+            assert status_change.status_code == 200
+            status_trace = client.get("/traces/trace-status-0001?tenant_id=tenant-northstar")
+            assert status_trace.status_code == 200
+            assert "ticket.status_change" in {item["span"] for item in status_trace.json()["spans"]}
             audit = client.get(f"/tickets/{ticket_id}/audit?tenant_id=tenant-northstar").json()
             assert any(item.get("trace_id") == "trace-confirm-0001" for item in audit)
             events = client.get("/audit-events?tenant_id=tenant-northstar").json()

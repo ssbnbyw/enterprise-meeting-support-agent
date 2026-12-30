@@ -158,16 +158,18 @@ def update_status(
 ) -> TicketRead:
     require_support_or_admin()
     try:
-        ticket = update_ticket_status(
-            session,
-            tenant_id=tenant_id,
-            ticket_id=ticket_id,
-            new_status=update.status,
-            actor=update.actor,
-            reason=update.reason,
-        )
-        if update.status == "resolved":
-            notify_ticket_resolved(session, ticket)
+        with span("ticket.status_change", ticket_id=ticket_id, new_status=update.status) as status_span:
+            ticket = update_ticket_status(
+                session,
+                tenant_id=tenant_id,
+                ticket_id=ticket_id,
+                new_status=update.status,
+                actor=update.actor,
+                reason=update.reason,
+            )
+            status_span["ticket_status"] = ticket.status
+            if update.status == "resolved":
+                notify_ticket_resolved(session, ticket)
         return ticket
     except TicketNotFound as error:
         raise HTTPException(status_code=404, detail="ticket not found") from error

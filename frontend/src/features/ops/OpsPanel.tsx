@@ -19,7 +19,8 @@ export function OpsPanel({ tenantId }: { tenantId: string }) {
   const [tab, setTab] = useState<OpsTab>("traces");
   const [traces, setTraces] = useState<TraceSummary[]>([]);
   const [traceDetail, setTraceDetail] = useState<TraceDetail | null>(null);
-  const [tracePath, setTracePath] = useState("");
+  const [traceQuery, setTraceQuery] = useState("");
+  const [withSpans, setWithSpans] = useState(true);
   const [errorOnly, setErrorOnly] = useState(false);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [notificationStatus, setNotificationStatus] = useState("");
@@ -29,7 +30,9 @@ export function OpsPanel({ tenantId }: { tenantId: string }) {
 
   async function loadTraces() {
     try {
-      setTraces(await listTraces(tenantId, { path: tracePath.trim() || undefined, errorOnly, limit: 60 }));
+      setTraces(await listTraces(tenantId, {
+        q: traceQuery.trim() || undefined, withSpans, errorOnly, limit: 100,
+      }));
       setError("");
     } catch (reason) {
       setError(messageOf(reason, "无法加载链路追踪列表。"));
@@ -94,14 +97,15 @@ export function OpsPanel({ tenantId }: { tenantId: string }) {
 
     {tab === "traces" && <>
       <div className="ops-filters">
-        <input aria-label="按路径过滤" value={tracePath} onChange={(event) => setTracePath(event.target.value)} placeholder="按路径过滤，例如 /conversations 或 /tickets" />
+        <input aria-label="搜索路径、工单号或 trace_id" value={traceQuery} onChange={(event) => setTraceQuery(event.target.value)} placeholder="搜索路径 / 工单号 / trace_id，例如 cdcd2651 或 diagnose" />
         <button type="button" className="quiet-button" onClick={() => void loadTraces()}>查询</button>
+        <label className="ops-check"><input type="checkbox" checked={withSpans} onChange={(event) => setWithSpans(event.target.checked)} /> 仅看业务链路（含 span）</label>
         <label className="ops-check"><input type="checkbox" checked={errorOnly} onChange={(event) => setErrorOnly(event.target.checked)} /> 仅看错误 / 4xx / 5xx</label>
         <span className="queue-count">{traces.length} 条请求</span>
       </div>
       <div className="ops-grid">
         <div className="ops-list">
-          {traces.length === 0 && <p className="queue-message">暂无追踪记录。发送一条消息或提交工单后会出现在这里。</p>}
+          {traces.length === 0 && <p className="queue-message">{withSpans ? "当前没有含业务 span 的链路。可取消勾选「仅看业务链路」查看全部 HTTP 请求，或点击查询刷新。" : "暂无追踪记录。发送一条消息、运行 AI 诊断或提交工单后会出现在这里。"}</p>}
           {traces.map((item) => (
             <button key={item.trace_id} type="button" className={`trace-row ${traceDetail?.trace_id === item.trace_id ? "active" : ""}`} onClick={() => void openTrace(item.trace_id)}>
               <span className={`trace-status status-${item.status_code >= 400 ? "fail" : "ok"}`}>{item.status_code}</span>

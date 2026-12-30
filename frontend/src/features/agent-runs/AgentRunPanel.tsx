@@ -74,6 +74,7 @@ export function AgentRunPanel({ tenantId, ticket, onTicketUpdated }: AgentRunPan
   const [actorId, setActorId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [traceId, setTraceId] = useState<string | null>(null);
   const [members, setMembers] = useState<TenantMember[]>([]);
 
   useEffect(() => {
@@ -87,6 +88,7 @@ export function AgentRunPanel({ tenantId, ticket, onTicketUpdated }: AgentRunPan
     setEvents([]);
     setAnswers({});
     setError(null);
+    setTraceId(null);
   }, [ticket.id]);
 
   const receiveEvent = (event: RunEvent) => {
@@ -104,6 +106,7 @@ export function AgentRunPanel({ tenantId, ticket, onTicketUpdated }: AgentRunPan
       }
     } else if (event.type === "completed") {
       setResult(event.value);
+      if (event.value.trace_id) setTraceId(event.value.trace_id);
       if (!event.value.interrupted) setInterrupt(null);
     } else if (event.type === "error") {
       setError("工作流运行失败，请检查后端日志后重试。");
@@ -117,6 +120,7 @@ export function AgentRunPanel({ tenantId, ticket, onTicketUpdated }: AgentRunPan
     setInterrupt(null);
     setResult(null);
     setEvents([]);
+    setTraceId(null);
     try {
       const newRunId = await diagnoseTicket(tenantId, ticket.id, receiveEvent);
       setRunId(newRunId);
@@ -316,7 +320,7 @@ export function AgentRunPanel({ tenantId, ticket, onTicketUpdated }: AgentRunPan
           )}
         </div>
       )}
-      {runId && <p className="run-id">运行记录：{runId}</p>}
+      {runId && <p className="run-id">运行记录：{runId}{traceId ? ` · trace：${traceId}（可在「链路与通知」按 trace_id 或工单号查询）` : ""}</p>}
     </section>
   );
 }
