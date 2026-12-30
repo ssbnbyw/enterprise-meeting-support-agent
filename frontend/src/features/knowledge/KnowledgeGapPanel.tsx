@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { listKnowledgeGaps, updateKnowledgeGap } from "../../shared/api/client";
 import type { KnowledgeGap } from "../../shared/api/types";
+import { formatDateTime } from "../../shared/time";
 
 export function KnowledgeGapPanel({ tenantId, refreshKey }: { tenantId: string; refreshKey: number }) {
   const [gaps, setGaps] = useState<KnowledgeGap[]>([]);
@@ -47,7 +48,7 @@ export function KnowledgeGapPanel({ tenantId, refreshKey }: { tenantId: string; 
             <li key={gap.id} className={gap.addressed ? "gap-item gap-addressed" : "gap-item"}>
               <div className="gap-copy">
                 <span className="gap-meta">
-                  {gap.addressed ? "已处理" : "待处理"} · {new Date(gap.created_at).toLocaleString()}
+                  {gap.addressed ? "已处理" : "待处理"} · {formatDateTime(gap.created_at)}
                   {gap.note ? ` · 用户备注：${gap.note}` : ""}
                 </span>
                 <p>{gap.messages.slice(-2).join(" / ") || "（无消息）"}</p>

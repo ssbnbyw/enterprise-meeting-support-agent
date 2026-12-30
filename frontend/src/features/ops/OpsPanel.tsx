@@ -8,6 +8,7 @@ import {
   retryNotification,
 } from "../../shared/api/client";
 import type { NotificationRecord, TraceDetail, TraceSummary } from "../../shared/api/types";
+import { formatDateTime } from "../../shared/time";
 
 type OpsTab = "traces" | "notifications";
 
@@ -111,7 +112,7 @@ export function OpsPanel({ tenantId }: { tenantId: string }) {
               <span className={`trace-status status-${item.status_code >= 400 ? "fail" : "ok"}`}>{item.status_code}</span>
               <span className="trace-main">
                 <strong>{item.method} {item.path}</strong>
-                <small>{new Date(item.created_at).toLocaleString()} · {item.duration_ms.toFixed(1)} ms · {item.span_count} spans {item.error_count > 0 ? `· ${item.error_count} errors` : ""}</small>
+                <small>{formatDateTime(item.created_at)} · {item.duration_ms.toFixed(1)} ms · {item.span_count} spans {item.error_count > 0 ? `· ${item.error_count} errors` : ""}</small>
               </span>
             </button>
           ))}
@@ -151,7 +152,7 @@ export function OpsPanel({ tenantId }: { tenantId: string }) {
           <li key={item.id} className={`notification-item notif-${item.status}`}>
             <div>
               <strong>{item.subject}</strong>
-              <span>{item.event} · {item.channel} · 收件人 {item.recipient ?? "未指定（演示模式）"} · 尝试 {item.attempts} 次 · {new Date(item.created_at).toLocaleString()}</span>
+              <span>{item.event} · {item.channel} · 收件人 {item.recipient ?? "未指定（演示模式）"} · 尝试 {item.attempts} 次 · {formatDateTime(item.created_at)}</span>
               {item.trace_id && <span>trace {item.trace_id} · ticket {item.ticket_id ?? "—"}</span>}
               {item.last_error && <span className="notif-error">失败原因：{item.last_error}</span>}
             </div>

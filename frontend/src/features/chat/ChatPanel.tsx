@@ -14,6 +14,7 @@ import {
   updateTicketDraft,
 } from "../../shared/api/client";
 import type { Conversation, ConversationSummary, TicketDraft } from "../../shared/api/types";
+import { formatDateTime } from "../../shared/time";
 import { TicketTrackingCard } from "../tickets/TicketTrackingCard";
 
 interface Props { tenantId: string; onTicketCreated: () => void }
@@ -210,7 +211,7 @@ export function ChatPanel({ tenantId, onTicketCreated }: Props) {
               onClick={() => void switchConversation(item.id)}
             >
               <strong>{item.title || "新会话"}</strong>
-              <span>{item.message_count} 条消息 · {new Date(item.updated_at).toLocaleString()}</span>
+              <span>{item.message_count} 条消息 · {formatDateTime(item.updated_at)}</span>
             </button>
           </li>
         ))}

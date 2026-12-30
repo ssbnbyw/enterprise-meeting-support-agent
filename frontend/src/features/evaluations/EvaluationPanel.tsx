@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { compareEvaluationRuns, fetchEvaluationReportHtml, listEvaluationRuns, runEvaluation } from "../../shared/api/client";
 import type { EvaluationRun } from "../../shared/api/types";
+import { formatDateTime } from "../../shared/time";
 
 export function EvaluationPanel({ tenantId }: { tenantId: string }) {
   const [result, setResult] = useState<EvaluationRun | null>(null);
@@ -83,14 +84,14 @@ export function EvaluationPanel({ tenantId }: { tenantId: string }) {
       <button className="quiet-button" disabled={!result} onClick={exportJson}>导出 JSON</button>
       <label className="eval-baseline">基线运行 <select value={baselineId} onChange={(event) => setBaselineId(event.target.value)}>
         <option value="">选择运行</option>
-        {runs.filter((item) => item.id !== result?.id).map((item) => <option key={item.id} value={item.id}>{item.dataset_version} · {item.created_at ?? item.run_at ?? item.id}</option>)}
+        {runs.filter((item) => item.id !== result?.id).map((item) => <option key={item.id} value={item.id}>{item.dataset_version} · {formatDateTime(item.created_at ?? item.run_at)}</option>)}
       </select></label>
       <button className="quiet-button" disabled={!result || !baselineId} onClick={compare}>比较基线</button>
     </div>
-    {runs.length > 0 && <div className="eval-history"><span>历史运行：</span>{runs.map((item) => <button key={item.id} type="button" className={`history-link ${reportRunId === item.id ? "active" : ""}`} onClick={() => { setReportRunId(item.id); setReportBaselineId(""); }}>{item.dataset_version} · {(item.created_at ?? item.run_at ?? item.id).toString().slice(0, 19).replace("T", " ")}</button>)}</div>}
+    {runs.length > 0 && <div className="eval-history"><span>历史运行：</span>{runs.map((item) => <button key={item.id} type="button" className={`history-link ${reportRunId === item.id ? "active" : ""}`} onClick={() => { setReportRunId(item.id); setReportBaselineId(""); }}>{item.dataset_version} · {formatDateTime(item.created_at ?? item.run_at)}</button>)}</div>}
     {error && <p className="run-error" role="alert">{error}</p>}
     {result && <>
-      <p className="eval-meta">最近运行：数据集 {result.dataset_version} · {result.report.sample_count} 例 · {result.model_provider} · {result.run_at} · Prompt {result.prompt_version}</p>
+      <p className="eval-meta">最近运行：数据集 {result.dataset_version} · {result.report.sample_count} 例 · {result.model_provider} · {formatDateTime(result.run_at)} · Prompt {result.prompt_version}</p>
       <div className="eval-metric-grid">
         {([
           ["任务成功率", result.report.task_success_rate],

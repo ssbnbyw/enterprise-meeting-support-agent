@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getPublicTicket } from "../../shared/api/client";
 import type { PublicTicket } from "../../shared/api/types";
+import { formatDateTime } from "../../shared/time";
 
 export function TicketTrackingCard({ token, onClear }: { token: string; onClear?: () => void }) {
   const [data, setData] = useState<PublicTicket | null>(null);
@@ -56,7 +57,7 @@ export function TicketTrackingCard({ token, onClear }: { token: string; onClear?
               <li key={`${item.kind}-${index}`}>
                 <strong>{item.label}</strong>
                 {item.detail && <p>{item.detail}</p>}
-                <span>{new Date(item.created_at).toLocaleString()}</span>
+                <span>{formatDateTime(item.created_at)}</span>
               </li>
             ))}
           </ol>

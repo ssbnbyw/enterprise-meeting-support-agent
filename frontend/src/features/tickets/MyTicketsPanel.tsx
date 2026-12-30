@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, listTickets } from "../../shared/api/client";
 import type { Ticket } from "../../shared/api/types";
+import { formatDateTime } from "../../shared/time";
 import { TicketTrackingCard } from "./TicketTrackingCard";
 
 const statusLabels: Record<Ticket["status"], string> = {
@@ -41,7 +42,7 @@ export function MyTicketsPanel({ tenantId, refreshKey }: { tenantId: string; ref
             <button className="ticket-row" onClick={() => setSelectedToken(ticket.tracking_token ?? "")}>
               <span className="ticket-copy">
                 <strong>{ticket.title}</strong>
-                <span>{ticket.id} · {ticket.category ?? "其他"} · {new Date(ticket.created_at).toLocaleString()}</span>
+                <span>{ticket.id} · {ticket.category ?? "其他"} · {formatDateTime(ticket.created_at)}</span>
                 <span>{ticket.assignee ? `处理人 ${ticket.assignee}` : "等待分派"}{ticket.sla_breached ? " · ⚠ 已超过期望处理时间" : ""}</span>
               </span>
               <span className={`ticket-status status-${ticket.status}`}>{statusLabels[ticket.status] ?? ticket.status}</span>

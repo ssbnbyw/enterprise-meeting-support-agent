@@ -12,6 +12,7 @@ import { MyTicketsPanel } from "./features/tickets/MyTicketsPanel";
 import { PublicTrackingPage } from "./features/public/PublicTrackingPage";
 import { LoginPage } from "./features/auth/LoginPage";
 import { OpsPanel } from "./features/ops/OpsPanel";
+import { formatDateTime } from "./shared/time";
 import { clearAuthToken, fetchMe, getAuthToken } from "./shared/api/client";
 import type { AuthUser, Ticket } from "./shared/api/types";
 
@@ -129,7 +130,7 @@ export function App() {
                   <div><dt>会议号</dt><dd>{selectedTicket.meeting_no ? selectedTicket.meeting_no : "未关联会议"}</dd></div>
                   <div><dt>会议主题</dt><dd>{selectedTicket.meeting_subject ?? "—"}</dd></div>
                   <div><dt>处理人</dt><dd>{selectedTicket.assignee ?? "未分派"}</dd></div>
-                  <div><dt>SLA</dt><dd>{selectedTicket.sla_due_at ? `${new Date(selectedTicket.sla_due_at).toLocaleString()}${selectedTicket.sla_breached ? "（已超时）" : ""}` : "—"}</dd></div>
+                  <div><dt>SLA</dt><dd>{selectedTicket.sla_due_at ? `${formatDateTime(selectedTicket.sla_due_at)}${selectedTicket.sla_breached ? "（已超时）" : ""}` : "—"}</dd></div>
                 </dl>
                 <p>{selectedTicket.description}</p>
               </section>

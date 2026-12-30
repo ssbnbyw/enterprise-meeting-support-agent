@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError, getPublicTicket, ratePublicTicket, replyPublicTicket } from "../../shared/api/client";
 import type { PublicTicket } from "../../shared/api/types";
+import { formatDateTime } from "../../shared/time";
 
 export function PublicTrackingPage({ token }: { token: string }) {
   const [data, setData] = useState<PublicTicket | null>(null);
@@ -64,7 +65,7 @@ export function PublicTrackingPage({ token }: { token: string }) {
             <span>工单号 {data.ticket.id}</span>
             {data.ticket.meeting_no && <span>会议号 {data.ticket.meeting_no}</span>}
             {data.ticket.assignee && <span>处理人 {data.ticket.assignee}</span>}
-            {data.ticket.sla_due_at && <span>期望处理时间 {new Date(data.ticket.sla_due_at).toLocaleString()}</span>}
+            {data.ticket.sla_due_at && <span>期望处理时间 {formatDateTime(data.ticket.sla_due_at)}</span>}
           </section>
           {notice && <p className="success-note" role="status">{notice}</p>}
           <section className="tracking-card public-tracking">
@@ -77,7 +78,7 @@ export function PublicTrackingPage({ token }: { token: string }) {
                 <li key={`${item.kind}-${index}`}>
                   <strong>{item.label}</strong>
                   {item.detail && <p>{item.detail}</p>}
-                  <span>{new Date(item.created_at).toLocaleString()}</span>
+                  <span>{formatDateTime(item.created_at)}</span>
                 </li>
               ))}
             </ol>
